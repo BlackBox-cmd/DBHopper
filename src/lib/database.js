@@ -294,11 +294,29 @@ export function initializeDatabase() {
   ensurePairedProfileColumns();
   ensureUserColumns();
   ensureProfileOwnershipColumns();
-  const existing = db.prepare('SELECT id FROM users LIMIT 1').get();
-  if (!existing) {
+  
+  // Ensure admin account exists and is synced with environment variables
+  const existingAdmin = db.prepare('SELECT id, username, password_hash FROM users WHERE username = ?').get(config.adminUsername);
+  if (!existingAdmin) {
+    // Create new admin user from environment variables
     db.prepare("INSERT INTO users (username, password_hash, role, disabled) VALUES (?, ?, 'admin', 0)").run(config.adminUsername, hashPassword(config.adminPassword));
     console.log(`Created initial administrator account: ${config.adminUsername}`);
+  } else {
+    // Update existing admin password from environment variables (allows credential rotation)
+    const newPasswordHash = hashPassword(config.adminPassword);
+    if (newPasswordHash !== existingAdmin.password_hash) {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newPasswordHash, existingAdmin.id);
+      console.log(`Updated administrator password for: ${config.adminUsername}`);
+    }
   }
+  
+  // Ensure at least one admin user exists for database integrity
+  const adminCount = db.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin'").get().count;
+  if (adminCount === 0) {
+    db.prepare("INSERT INTO users (username, password_hash, role, disabled) VALUES (?, ?, 'admin', 0)").run(config.adminUsername, hashPassword(config.adminPassword));
+    console.log(`Restored missing administrator account: ${config.adminUsername}`);
+  }
+  
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
   db.prepare('DELETE FROM rate_limits WHERE expires_at < ?').run(Date.now());
   // Mark any previously running migrations as interrupted on startup
