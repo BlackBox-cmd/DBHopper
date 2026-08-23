@@ -4,5 +4,4 @@ docs/
 test/
 .env
 *.log
-*.md
 package-lock.json

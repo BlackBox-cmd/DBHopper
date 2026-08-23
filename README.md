@@ -1,0 +1,302 @@
+# DBHopper
+
+DBHopper is a self-hosted MySQL tool for:
+
+- streaming a migration from one MySQL database to another;
+- testing database connectivity before a migration;
+- saving encrypted connection profiles;
+- scheduling compressed MySQL backups with retention; and
+- administering the app through one local administrator account.
+
+The recommended deployment is Docker. The image includes the `mysql` and
+`mysqldump` clients required for migrations and backups.
+
+## Before you start
+
+- Docker Desktop with Docker Compose
+- Network access from the DBHopper container to every MySQL server
+- MySQL accounts with the permissions required to read source databases and
+  write target databases
+
+> DBHopper does not include a MySQL server. Its SQLite database stores app
+> settings, encrypted profile credentials, session data, schedules, and backup
+> history. Backup archives are stored alongside it in the persistent volume.
+
+## Docker quick start
+
+1. Create a local configuration file from the example:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   In PowerShell:
+
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+2. Edit `.env` **before the first launch**:
+
+   - Set `ADMIN_USERNAME` and a strong `ADMIN_PASSWORD`.
+   - Replace `SESSION_SECRET` and `CREDENTIAL_ENCRYPTION_KEY` with distinct,
+     random values. Generate each value with:
+
+     ```bash
+     node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+     ```
+
+   - Set `DBHOPPER_PORT` to an available host port. For example,
+     `DBHOPPER_PORT=8090` exposes the app at `http://localhost:8090` while the
+     container still uses port 8080.
+
+3. Build and start the app:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. Open `http://localhost:<DBHOPPER_PORT>` and sign in with the administrator
+   credentials from `.env`.
+
+5. View startup logs when needed:
+
+   ```bash
+   docker compose logs -f dbhopper
+   ```
+
+## Persistence and recovery
+
+Docker Compose creates the named `dbhopper-data` volume and mounts it at
+`/data`. It contains:
+
+- `dbhopper.sqlite` — users, sessions, encrypted profiles, schedules, and run
+  history;
+- `backups/` — compressed `.sql.gz` backup archives; and
+- SQLite WAL files while the app is active.
+
+Normal `docker compose stop`, `start`, `restart`, `up --build`, and
+container recreation preserve this data. **Do not run** `docker compose down -v`
+unless intentionally deleting all DBHopper settings, sessions, and backups.
+
+Keep the encryption key unchanged for as long as saved profiles are needed.
+Changing `CREDENTIAL_ENCRYPTION_KEY` makes existing saved passwords impossible
+to decrypt.
+
+## Using DBHopper
+
+### Migrate a database
+
+1. Sign in and open **Migration**.
+2. Either enter source and target MySQL connection details, or choose a saved
+   migration profile and select **Load profile**.
+3. Test both Source and Target connections after entering or loading them.
+4. (Optional) Run a **dry-run** first to preview the migration and assess risks.
+5. Select **Migrate** to start the transfer.
+6. Watch the live log. When the transfer completes, DBHopper compares row
+   counts for each table in the source and target.
+
+Loading a saved profile fills its non-secret connection details into the forms.
+Its stored passwords remain in the server: profile-based testing and migration
+requests reference the profile ID, and DBHopper decrypts the saved credentials
+only while it uses that profile. Editing a loaded form switches back to manual
+connection mode, so changed visible values cannot silently run with saved
+credentials.
+
+The migration is a streamed `mysqldump | mysql` transfer. DBHopper does not
+persist the dumped migration data on disk. The target database is not cleared
+first; use an empty target or plan for existing data and conflicts.
+
+#### Dry-Run Mode
+
+Before running a live migration, use dry-run mode to preview the operation:
+
+1. After loading or entering connection details, select **Dry-Run**.
+2. DBHopper executes `mysqldump` and compares schemas without modifying the
+   target database.
+3. Review the risk assessment (low/medium/high/critical) and estimated size.
+4. If satisfied, return to the Migration page and select **Migrate** to proceed
+   with the real transfer.
+
+Dry-run results are stored for reference and can be promoted to a full migration.
+
+#### Migration Verification
+
+After migration completes, verify data integrity:
+
+1. Open **Verification** after a migration finishes.
+2. DBHopper checks:
+   - Table existence and structure
+   - Column names, types, and constraints
+   - Indexes and foreign keys
+   - Row count and sampled data (checksums)
+3. Review the verification report for any discrepancies.
+4. Export results as JSON or CSV for documentation.
+
+#### Migration History and Logs
+
+All migrations are recorded with complete logs:
+
+1. Open **History** to view past migrations.
+2. Inspect individual migration logs with live reconnection (if interrupted).
+3. Export migration records and logs for compliance and troubleshooting.
+
+### Save migration profiles
+
+1. Open **Profiles**.
+2. Provide a profile name plus complete **Source** and **Target** MySQL
+   connection settings.
+3. Save the profile, then use **Test Source** and **Test Target** to verify it.
+
+A migration profile represents a named source-to-target pair. Use **Save as
+profile** on the Migration page to copy the currently entered pair to the
+profile form for review before saving.
+
+Both passwords are encrypted before storage in SQLite and are excluded from
+profile API responses. Existing source-only profiles remain usable for backups,
+but must be re-saved with Target details before they can be selected for a
+migration.
+
+### Schedule backups
+
+1. Open **Backups**.
+2. Choose a saved profile's **Source** connection.
+3. Enter a cron expression and retention period in days.
+4. Create the schedule.
+
+Each schedule writes compressed `.sql.gz` archives under `/data/backups`.
+Backups always use the profile's Source connection; the Target side is not used
+for backup operations. Retention removes completed backups and their history
+after the configured number of days. Manual **Run now** backups belong to the
+selected schedule and follow that schedule's retention policy.
+
+#### Backup Management
+
+- **Download backups:** Click the download icon to retrieve compressed archives
+  with optional resume support.
+- **View metadata:** See archive size, creation date, and compression ratio.
+- **Access control:** Operators can download only their own backups; admins can
+  download any backup.
+- **Audit trail:** All backup downloads are logged for compliance.
+
+Cron expressions use the format accepted by `node-cron`, for example:
+
+- `0 2 * * *` — every day at 02:00
+- `0 */6 * * *` — every six hours
+- `0 3 * * 0` — every Sunday at 03:00
+
+The container timezone controls when schedules run. Configure the host/container
+timezone according to the deployment environment.
+
+## Advanced Features
+
+### Audit Logging
+
+All user actions are logged for compliance and troubleshooting:
+
+- **Login attempts** — successful and failed authentications
+- **Profile changes** — create, update, delete operations
+- **Migration operations** — start, cancel, complete with status
+- **Backup operations** — schedule creation, runs, downloads
+- **Settings changes** — configuration updates
+
+Access the audit log via the **Settings** page:
+
+1. Open **Settings**.
+2. Click **Audit Log** to view a paginated list of all events.
+3. Filter by event type, user, or date range.
+4. Export logs as JSON or CSV for external analysis.
+
+Sensitive fields (passwords, encryption keys, tokens) are automatically stripped
+from logged details.
+
+### Migration Cancellation
+
+Long-running migrations can be safely cancelled:
+
+1. During a migration, click the **Cancel** button in the live log.
+2. DBHopper gracefully terminates both `mysqldump` and `mysql` processes.
+3. The cancellation is logged with timestamp and user information.
+4. Migration history records the cancellation status for future reference.
+
+### Migration Queuing
+
+Only one migration can run at a time. Subsequent migration requests are queued:
+
+1. Submit a second migration while one is in progress.
+2. The UI shows your queue position and estimated wait time.
+3. Your migration starts automatically when the current one completes.
+4. Queue state persists across application restarts.
+
+### Security Features
+
+- **CSRF Protection:** All state-changing requests are protected by CSRF tokens.
+- **Rate Limiting:** Failed login attempts are rate-limited per username and IP.
+- **Encrypted Credentials:** Database passwords are encrypted at rest using a
+  configurable encryption key.
+- **Access Control:** Operator accounts have limited privileges; only admins can
+  manage users and global settings.
+- **Path Traversal Protection:** Backup download endpoints validate all file
+  paths to prevent directory traversal attacks.
+
+## Environment variables
+
+See `.env.example` for the full list.
+
+| Variable | Purpose |
+| --- | --- |
+| `DBHOPPER_PORT` | External host port mapped to the container's port 8080. |
+| `DBHOPPER_DATA_DIR` | Base directory for SQLite state when not overridden. |
+| `DBHOPPER_DATABASE_PATH` | SQLite database location. Use `/data/dbhopper.sqlite` in Docker. |
+| `BACKUP_DIR` | Directory for compressed backup archives. Use `/data/backups` in Docker. |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | Initial administrator credentials, created only if no user exists. |
+| `SESSION_SECRET` | Cookie-signing secret; required in production. |
+| `CREDENTIAL_ENCRYPTION_KEY` | Encryption secret for saved database passwords; required in production. |
+| `COOKIE_SECURE` | Set to `true` only when HTTPS is terminated before DBHopper. |
+| `LOGIN_RATE_WINDOW_MS` | Login-attempt window in milliseconds (default: 900000 / 15 minutes). |
+| `LOGIN_RATE_MAX_ATTEMPTS` | Maximum failed login attempts per username/IP in the window (default: 10). |
+
+## Local development
+
+A local run needs Node.js 22+ plus `mysql` and `mysqldump` available on `PATH`.
+On Windows, use Docker if these MySQL client tools are not installed locally.
+
+```bash
+npm install
+cp .env.example .env
+npm start
+```
+
+For local development, choose a non-production `NODE_ENV`; production mode
+rejects missing session, encryption, and administrator password configuration.
+
+## Troubleshooting
+
+**`spawn mysqldump ENOENT` or `spawn mysql ENOENT`**  
+Run DBHopper with Docker, or install a MySQL client package and ensure both
+binaries are on `PATH`.
+
+**Could not reach a MySQL host**  
+Confirm hostname, port, credentials, TLS setting, and firewall/security-group
+rules. The container, not the browser, must be able to reach the database.
+
+**SSL errors**  
+Enable **Require SSL** for the profile or migration connection when the MySQL
+provider requires TLS.
+
+**Backup or migration fails after a rebuild**  
+Confirm `.env` still contains the same encryption key and that the
+`dbhopper-data` Docker volume was not deleted.
+
+## Security notes
+
+- Do not expose DBHopper directly to the public internet.
+- Use a strong, unique administrator password and random secrets.
+- Prefer an HTTPS reverse proxy and set `COOKIE_SECURE=true` in that setup.
+- Create narrowly scoped MySQL accounts for migration and backup operations.
+- Treat `/data/backups` as sensitive data; backup archives contain database
+  contents.
+
+## License
+
+MIT
