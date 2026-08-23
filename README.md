@@ -22,7 +22,10 @@ The recommended deployment is Docker. The image includes the `mysql` and
 > settings, encrypted profile credentials, session data, schedules, and backup
 > history. Backup archives are stored alongside it in the persistent volume.
 
-## Docker quick start
+## Docker quick start (Pull from Registry)
+
+The fastest way to get started is to use the automatically built and published
+Docker image:
 
 1. Create a local configuration file from the example:
 
@@ -50,10 +53,10 @@ The recommended deployment is Docker. The image includes the `mysql` and
      `DBHOPPER_PORT=8090` exposes the app at `http://localhost:8090` while the
      container still uses port 8080.
 
-3. Build and start the app:
+3. Start the app (pulls the latest image from GitHub Container Registry):
 
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
 
 4. Open `http://localhost:<DBHOPPER_PORT>` and sign in with the administrator
@@ -64,6 +67,84 @@ The recommended deployment is Docker. The image includes the `mysql` and
    ```bash
    docker compose logs -f dbhopper
    ```
+
+6. Stop the app:
+
+   ```bash
+   docker compose down
+   ```
+
+   Data persists in the `dbhopper-data` volume and survives container restarts.
+
+### Local Development (Build Locally)
+
+To build and test from source:
+
+1. Follow steps 1–2 above.
+
+2. Build and start the app locally:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+   The `--build` flag forces a local build from the `Dockerfile` instead of
+   pulling the pre-built image.
+
+3. When finished:
+
+   ```bash
+   docker compose down
+   ```
+
+## Published Images
+
+DBHopper images are automatically built and published to GitHub Container
+Registry (ghcr.io) whenever code is pushed to the `master` branch.
+
+**Image:** `ghcr.io/BlackBox-cmd/dbhopper`
+
+**Available tags:**
+- `latest` — the most recent build from the `master` branch
+- `master-<commit-sha>` — specific commit builds for reproducibility
+- Version tags (e.g., `v0.2.0`) — when releases are tagged in git
+
+**Public access:** No authentication required to pull images.
+
+### Using a Specific Image Version
+
+To pin a specific build (recommended for production):
+
+```yaml
+# docker-compose.yml
+services:
+  dbhopper:
+    image: ghcr.io/BlackBox-cmd/dbhopper:master-abc1234def5678
+    # ... rest of configuration
+```
+
+Or specify the version inline:
+
+```bash
+docker pull ghcr.io/BlackBox-cmd/dbhopper:master-abc1234def5678
+docker run -d --env-file .env -p 8080:8080 -v dbhopper-data:/data \
+  ghcr.io/BlackBox-cmd/dbhopper:master-abc1234def5678
+```
+
+### Continuous Deployment
+
+Every push to `master` triggers an automated Docker build:
+
+1. New code is pushed to `master`
+2. GitHub Actions runs the `.github/workflows/docker-build.yml` workflow
+3. The Docker image is built and tagged with:
+   - `latest`
+   - The commit SHA (for reproducibility)
+4. The image is pushed to GitHub Container Registry
+5. Within minutes, `docker compose up -d` will pull the new version
+
+This ensures your deployment always has access to the latest code without
+manual image management.
 
 ## Persistence and recovery
 
