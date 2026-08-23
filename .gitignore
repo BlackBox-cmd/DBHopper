@@ -1,0 +1,8 @@
+.vscode/
+node_modules/
+docs/
+test/
+.env
+*.log
+*.md
+package-lock.json

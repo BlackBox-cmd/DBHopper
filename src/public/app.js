@@ -1,0 +1,607 @@
+const $ = (selector) => document.querySelector(selector);
+const tested = { source: false, target: false };
+let profiles = [];
+let loadedProfileId = null;
+let currentUser = null;
+let settingsLoaded = false;
+
+/**
+ * Fetch CSRF token from the server and store it in window.csrfToken.
+ * Called on app initialization before any state-changing requests.
+ */
+async function fetchCSRFToken() {
+  try {
+    const response = await fetch('/api/csrf-token', {
+      method: 'GET',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const data = await response.json();
+    if (data.csrfToken) {
+      window.csrfToken = data.csrfToken;
+      return true;
+    }
+  } catch (error) {
+    console.error('Failed to fetch CSRF token:', error);
+  }
+  return false;
+}
+
+async function api(url, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  const isStateChanging = ['POST', 'PUT', 'DELETE'].includes(method);
+  
+  try {
+    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    
+    // Add CSRF token for state-changing requests
+    if (isStateChanging && window.csrfToken) {
+      headers['X-CSRF-Token'] = window.csrfToken;
+    }
+    
+    let response = await fetch(`/api${url}`, { ...options, headers });
+    let data = await response.json().catch(() => ({ ok: false, error: `Request failed with status ${response.status}` }));
+    
+    // Handle CSRF token refresh on 403 with CSRF error
+    if (response.status === 403 && data.error && data.error.includes('CSRF') && !options._csrfRetried) {
+      // Fetch new token and retry once
+      const tokenFetched = await fetchCSRFToken();
+      if (tokenFetched) {
+        options._csrfRetried = true;
+        headers['X-CSRF-Token'] = window.csrfToken;
+        response = await fetch(`/api${url}`, { ...options, headers });
+        data = await response.json().catch(() => ({ ok: false, error: `Request failed with status ${response.status}` }));
+      }
+    }
+    
+    if (response.status === 401) showLogin();
+    return data;
+  } catch (error) {
+    return { ok: false, error: `Network error: ${error.message}` };
+  }
+}
+
+function showLogin() { $('#app-view').hidden = true; $('#logout-btn').hidden = true; $('#login-view').hidden = false; }
+function showApp() { $('#login-view').hidden = true; $('#app-view').hidden = false; $('#logout-btn').hidden = false; loadManagementData(); }
+
+$('#login-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(event.target));
+  const result = await api('/auth/login', { method: 'POST', body: JSON.stringify(values) });
+  if (result.ok) { event.target.reset(); $('#login-error').textContent = ''; showApp(); }
+  else $('#login-error').textContent = result.error;
+});
+$('#logout-btn').addEventListener('click', async () => { await api('/auth/logout', { method: 'POST' }); showLogin(); });
+
+for (const button of document.querySelectorAll('nav button')) button.addEventListener('click', () => {
+  document.querySelectorAll('nav button').forEach((item) => item.classList.toggle('active', item === button));
+  document.querySelectorAll('.view').forEach((item) => { item.hidden = item.id !== `${button.dataset.view}-view`; });
+  if (button.dataset.view !== 'migrate') loadManagementData();
+});
+
+function readForm(form) {
+  const data = Object.fromEntries(new FormData(form));
+  return { ...data, port: data.port || 3306, ssl: form.querySelector('[name="ssl"]')?.checked || false };
+}
+
+function readProfileConnection(form, prefix) {
+  const values = new FormData(form);
+  return {
+    host: values.get(`${prefix}Host`),
+    port: values.get(`${prefix}Port`) || 3306,
+    user: values.get(`${prefix}User`),
+    password: values.get(`${prefix}Password`),
+    database: values.get(`${prefix}Database`),
+    ssl: form.elements[`${prefix}Ssl`].checked,
+  };
+}
+
+function writeFormConnection(form, connection) {
+  form.elements.host.value = connection.host;
+  form.elements.port.value = connection.port;
+  form.elements.user.value = connection.user;
+  form.elements.password.value = '';
+  form.elements.database.value = connection.database;
+  form.elements.ssl.checked = Boolean(connection.ssl);
+}
+
+function resetMigrationTests() {
+  tested.source = false;
+  tested.target = false;
+  $('#migrate-btn').disabled = true;
+  $('#source-status').textContent = '';
+  $('#source-status').className = 'status';
+  $('#target-status').textContent = '';
+  $('#target-status').className = 'status';
+}
+
+function clearLoadedProfile() {
+  if (!loadedProfileId) return;
+  loadedProfileId = null;
+  $('#migration-profile').value = '';
+  resetMigrationTests();
+}
+
+for (const form of [$('#source-form'), $('#target-form')]) {
+  for (const input of form.querySelectorAll('input')) input.addEventListener('input', clearLoadedProfile);
+  form.elements.ssl.addEventListener('change', clearLoadedProfile);
+}
+
+for (const button of document.querySelectorAll('.test-btn')) button.addEventListener('click', async () => {
+  const which = button.dataset.target;
+  const form = which === 'source' ? $('#source-form') : $('#target-form');
+  const status = $(`#${which}-status`);
+  status.textContent = 'Testing…';
+  status.className = 'status';
+  const result = loadedProfileId
+    ? await api(`/profiles/${loadedProfileId}/test`, { method: 'POST', body: JSON.stringify({ role: which }) })
+    : await api('/test-connection', { method: 'POST', body: JSON.stringify(readForm(form)) });
+  tested[which] = Boolean(result.ok);
+  status.textContent = result.ok ? `Connected (${result.tableCount} tables)` : result.error;
+  status.className = `status ${result.ok ? 'ok' : 'error'}`;
+  $('#migrate-btn').disabled = !(tested.source && tested.target);
+});
+
+$('#migration-profile').addEventListener('change', () => {
+  $('#load-profile-btn').disabled = !$('#migration-profile').value;
+});
+
+$('#load-profile-btn').addEventListener('click', () => {
+  const profileId = Number($('#migration-profile').value);
+  const profile = profiles.find((item) => item.id === profileId);
+  if (!profile?.target) return;
+  writeFormConnection($('#source-form'), profile.source);
+  writeFormConnection($('#target-form'), profile.target);
+  loadedProfileId = profile.id;
+  resetMigrationTests();
+  $('#source-status').textContent = 'Profile loaded. Test the saved Source connection again.';
+  $('#target-status').textContent = 'Profile loaded. Test the saved Target connection again.';
+});
+
+$('#migrate-btn').addEventListener('click', async () => {
+  $('#progress-section').hidden = false;
+  $('#result-section').hidden = true;
+  $('#queue-status').hidden = true;
+  $('#queue-status').textContent = '';
+  $('#log-output').textContent = '';
+  $('#cancel-btn').hidden = false; // Show cancel button during migration
+  const body = loadedProfileId
+    ? { profileId: loadedProfileId }
+    : { source: readForm($('#source-form')), target: readForm($('#target-form')) };
+  const result = await api('/migrate', { method: 'POST', body: JSON.stringify(body) });
+  if (!result.ok) {
+    appendLog(`Failed to start migration: ${result.error}`);
+    $('#cancel-btn').hidden = true;
+    return;
+  }
+  
+  // Store jobId for potential cancellation and reconnect
+  window.currentJobId = result.jobId;
+  window.lastReceivedSequenceNumber = -1;
+  
+  connectWebSocket(result.jobId);
+});
+
+/**
+ * Connect WebSocket with reconnect logic on disconnect.
+ * Fetches missed logs on reconnect (exponential backoff, max 5 attempts).
+ */
+async function connectWebSocket(jobId, retryCount = 0) {
+  const socket = new WebSocket(`${location.origin.replace('http', 'ws')}/ws?jobId=${jobId}`);
+  let isIntentionallyClosed = false;
+  
+  socket.onopen = async () => {
+    // On reconnect, fetch missed logs if we've received logs before
+    if (window.lastReceivedSequenceNumber >= 0) {
+      try {
+        const fromSeq = window.lastReceivedSequenceNumber + 1;
+        const logResult = await api(`/migrate/${jobId}/logs?from=${fromSeq}`);
+        if (logResult.ok) {
+          appendLog(`--- Reconnected: fetching ${logResult.count} missed logs ---`);
+          for (const log of logResult.logs) {
+            appendLog(log.message);
+            window.lastReceivedSequenceNumber = log.sequenceNumber;
+          }
+        }
+      } catch (err) {
+        appendLog(`Failed to fetch missed logs: ${err.message}`);
+      }
+    } else {
+      // First connection: fetch latest logs for context
+      try {
+        const logResult = await api(`/migrate/${jobId}/logs/latest?limit=50`);
+        if (logResult.ok && logResult.count > 0) {
+          appendLog(`--- Loading recent logs (${logResult.count} entries) ---`);
+          for (const log of logResult.logs) {
+            appendLog(log.message);
+            window.lastReceivedSequenceNumber = log.sequenceNumber;
+          }
+        }
+      } catch (err) {
+        // Silent fail on first connect
+      }
+    }
+  };
+  
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.type === 'log') {
+      appendLog(message.line);
+      window.lastReceivedSequenceNumber = message.sequenceNumber ?? window.lastReceivedSequenceNumber;
+    }
+    if (message.type === 'status') appendLog(`--- status: ${message.status} ---`);
+    if (message.type === 'queueUpdate') {
+      const pos = message.queuePosition;
+      const len = message.queueLength;
+      if (pos > 0) {
+        $('#queue-status').hidden = false;
+        $('#queue-status').textContent = `⏳ Waiting in queue: position ${pos + 1} of ${len}`;
+      } else {
+        $('#queue-status').hidden = true;
+      }
+    }
+    if (message.type === 'result') { 
+      showResult(message); 
+      isIntentionallyClosed = true;
+      socket.close(); 
+      $('#cancel-btn').hidden = true; 
+    }
+  };
+  
+  socket.onerror = () => {
+    $('#cancel-btn').hidden = true;
+  };
+  
+  socket.onclose = () => {
+    if (isIntentionallyClosed) return;
+    
+    // Exponential backoff: 1s, 2s, 4s, 8s, 16s (max 5 attempts)
+    if (retryCount < 5) {
+      const delay = Math.pow(2, retryCount) * 1000;
+      appendLog(`--- WebSocket disconnected, reconnecting in ${delay / 1000}s (attempt ${retryCount + 1}/5) ---`);
+      setTimeout(() => {
+        connectWebSocket(jobId, retryCount + 1);
+      }, delay);
+    } else {
+      appendLog('--- WebSocket connection lost. Displaying logs from database. ---');
+      // Load all logs from database as fallback
+      (async () => {
+        try {
+          const logResult = await api(`/migrate/${jobId}/logs?from=0`);
+          if (logResult.ok && logResult.count > 0) {
+            const startSeq = window.lastReceivedSequenceNumber + 1;
+            const missedLogs = logResult.logs.filter(log => log.sequenceNumber >= startSeq);
+            if (missedLogs.length > 0) {
+              appendLog(`--- Fetched ${missedLogs.length} additional logs from database ---`);
+              for (const log of missedLogs) {
+                appendLog(log.message);
+                window.lastReceivedSequenceNumber = log.sequenceNumber;
+              }
+            }
+          }
+        } catch (err) {
+          // Silent fail
+        }
+      })();
+    }
+  };
+}
+
+function appendLog(line) { const log = $('#log-output'); log.textContent += `${line}\n`; log.scrollTop = log.scrollHeight; }
+
+/**
+ * Cancel the currently running migration by sending a POST request to the cancel endpoint.
+ */
+$('#cancel-btn').addEventListener('click', async () => {
+  if (!window.currentJobId) return;
+  const result = await api(`/migrate/${window.currentJobId}/cancel`, { method: 'POST' });
+  if (result.ok) {
+    appendLog('Migration cancellation requested.');
+  } else {
+    appendLog(`Failed to cancel migration: ${result.error}`);
+  }
+  $('#cancel-btn').hidden = true;
+});
+
+function showResult({ ok, report, error }) {
+  $('#progress-section').hidden = true;
+  $('#result-section').hidden = false;
+  const summary = $('#result-summary');
+  summary.textContent = error || (ok ? 'Migration verified — all table row counts match.' : 'Migration completed but some row counts do not match.');
+  summary.className = ok ? 'ok' : 'bad';
+  const body = $('#result-table tbody');
+  body.replaceChildren();
+  for (const row of report?.rows || []) {
+    const tr = document.createElement('tr');
+    [row.table, row.sourceCount ?? '—', row.targetCount ?? '—', row.match ? 'Yes' : 'No'].forEach((value, index) => {
+      const cell = document.createElement('td');
+      cell.textContent = value;
+      if (index === 3) cell.className = row.match ? 'match-yes' : 'match-no';
+      tr.appendChild(cell);
+    });
+    body.appendChild(tr);
+  }
+}
+
+$('#reset-btn').addEventListener('click', () => { $('#result-section').hidden = true; resetMigrationTests(); });
+
+async function saveProfile(event) {
+  event.preventDefault();
+  const form = event.target;
+  const result = await api('/profiles', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: form.elements.name.value,
+      source: readProfileConnection(form, 'source'),
+      target: readProfileConnection(form, 'target'),
+    }),
+  });
+  const message = $('#profile-message');
+  message.textContent = result.ok ? 'Profile saved.' : result.error;
+  message.className = `status ${result.ok ? 'ok' : 'error'}`;
+  if (result.ok) { form.reset(); await loadManagementData(); }
+}
+
+$('#profile-form').addEventListener('submit', saveProfile);
+
+$('#save-migration-profile-btn').addEventListener('click', () => {
+  const name = prompt('Profile name');
+  if (!name?.trim()) return;
+  const profileForm = $('#profile-form');
+  profileForm.elements.name.value = name.trim();
+  for (const [role, form] of [['source', $('#source-form')], ['target', $('#target-form')]]) {
+    const connection = readForm(form);
+    profileForm.elements[`${role}Host`].value = connection.host;
+    profileForm.elements[`${role}Port`].value = connection.port;
+    profileForm.elements[`${role}User`].value = connection.user;
+    profileForm.elements[`${role}Password`].value = connection.password;
+    profileForm.elements[`${role}Database`].value = connection.database;
+    profileForm.elements[`${role}Ssl`].checked = connection.ssl;
+  }
+  document.querySelector('nav button[data-view="profiles"]').click();
+  $('#profile-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('#profile-message').textContent = 'Review the copied connections, then save the paired profile.';
+  $('#profile-message').className = 'status';
+});
+
+$('#schedule-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const result = await api('/backup-schedules', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(event.target))) });
+  const message = $('#schedule-message');
+  message.textContent = result.ok ? 'Backup schedule created.' : result.error;
+  message.className = `status ${result.ok ? 'ok' : 'error'}`;
+  if (result.ok) { event.target.reset(); await loadManagementData(); }
+});
+
+async function loadManagementData() {
+  const [profileData, scheduleData, runData, statsData] = await Promise.all([api('/profiles'), api('/backup-schedules'), api('/backup-runs'), api('/settings/stats')]);
+  if (profileData.ok) { profiles = profileData.profiles; renderProfiles(); }
+  if (scheduleData.ok) renderSchedules(scheduleData.schedules);
+  if (runData.ok) renderRuns(runData.runs);
+  if (statsData.success) renderSettingsStats(statsData.stats);
+  else renderSettingsStats(null);
+}
+
+function renderProfiles() {
+  const list = $('#profiles-list');
+  const backupSelect = $('#schedule-profile');
+  const migrationSelect = $('#migration-profile');
+  const selectedMigrationProfile = migrationSelect.value;
+  list.replaceChildren();
+  backupSelect.replaceChildren();
+  migrationSelect.replaceChildren(new Option('Choose a saved source + target pair', ''));
+
+  if (!profiles.length) {
+    list.textContent = 'No saved profiles yet.';
+    backupSelect.append(new Option('Create a profile first', ''));
+    $('#load-profile-btn').disabled = true;
+    return;
+  }
+
+  for (const profile of profiles) {
+    backupSelect.append(new Option(`${profile.name} (Source)`, profile.id));
+    if (profile.target) migrationSelect.append(new Option(profile.name, profile.id));
+    const source = formatConnection(profile.source);
+    const target = profile.target ? formatConnection(profile.target) : 'No target connection (backup-only legacy profile)';
+    const item = card(`${profile.name} — Source: ${source} — Target: ${target}`);
+    item.append(
+      action('Test Source', () => testSavedProfile(profile, 'source')),
+      action('Test Target', () => testSavedProfile(profile, 'target')),
+      action('Delete', async () => {
+        if (confirm(`Delete ${profile.name}?`)) {
+          await api(`/profiles/${profile.id}`, { method: 'DELETE' });
+          if (loadedProfileId === profile.id) { loadedProfileId = null; resetMigrationTests(); }
+          loadManagementData();
+        }
+      }),
+    );
+    list.append(item);
+  }
+
+  if (selectedMigrationProfile && profiles.some((profile) => String(profile.id) === selectedMigrationProfile && profile.target)) migrationSelect.value = selectedMigrationProfile;
+  if (loadedProfileId && !profiles.some((profile) => profile.id === loadedProfileId && profile.target)) { loadedProfileId = null; resetMigrationTests(); }
+  $('#load-profile-btn').disabled = !migrationSelect.value;
+}
+
+async function testSavedProfile(profile, role) {
+  if (role === 'target' && !profile.target) return alert('This legacy profile has no Target connection. It can only be used as a backup source.');
+  const result = await api(`/profiles/${profile.id}/test`, { method: 'POST', body: JSON.stringify({ role }) });
+  alert(result.ok ? `${role === 'source' ? 'Source' : 'Target'} connection successful (${result.tableCount} tables).` : `Connection failed: ${result.error}`);
+}
+
+function formatConnection(connection) { return `${connection.host}:${connection.port}/${connection.database}`; }
+
+function renderSchedules(schedules) {
+  const list = $('#schedules-list');
+  list.replaceChildren();
+  if (!schedules.length) return void (list.textContent = 'No backup schedules yet.');
+  for (const schedule of schedules) {
+    const item = card(`${schedule.name} — ${schedule.profileName} — ${schedule.cronExpression} — retain ${schedule.retentionDays} days`);
+    item.append(
+      action('Run now', async () => { const result = await api(`/backup-schedules/${schedule.id}/run`, { method: 'POST' }); alert(result.ok ? 'Backup completed.' : result.error); loadManagementData(); }),
+      action('Delete', async () => { if (confirm(`Delete ${schedule.name}?`)) { await api(`/backup-schedules/${schedule.id}`, { method: 'DELETE' }); loadManagementData(); } }),
+    );
+    list.append(item);
+  }
+}
+
+function renderRuns(runs) {
+  const list = $('#runs-list');
+  list.replaceChildren();
+  if (!runs.length) return void (list.textContent = 'No backups have run yet.');
+  for (const run of runs) {
+    const sizeStr = run.sizeBytes ? ` — ${formatBytes(run.sizeBytes)}` : '';
+    const item = card(`${run.status.toUpperCase()} — ${run.profileName} — ${new Date(`${run.startedAt}Z`).toLocaleString()}${sizeStr}`);
+    const actions = [];
+    actions.push(action('View log', () => alert(run.logText || 'No log available.')));
+    if (run.status === 'completed' && run.filePath) {
+      actions.push(action('Download', () => downloadBackup(run.id)));
+      actions.push(action('Info', () => showBackupInfo(run.id)));
+      actions.push(action('History', () => showDownloadHistory(run.id)));
+    }
+    item.append(...actions);
+    list.append(item);
+  }
+}
+
+function formatBytes(bytes) {
+  if (bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+}
+
+function renderSettingsStats(stats) {
+  const container = $('#settings-stats');
+  container.replaceChildren();
+  
+  if (!stats) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = 'Stats unavailable';
+    container.appendChild(p);
+    return;
+  }
+
+  const createStatRow = (label, value) => {
+    const row = document.createElement('div');
+    row.className = 'stat-row';
+    const labelEl = document.createElement('span');
+    labelEl.className = 'stat-label';
+    labelEl.textContent = label;
+    const valueEl = document.createElement('span');
+    valueEl.className = 'stat-value';
+    valueEl.textContent = value;
+    row.appendChild(labelEl);
+    row.appendChild(valueEl);
+    return row;
+  };
+
+  container.appendChild(createStatRow('Total Backups: ', String(stats.backupCount)));
+  container.appendChild(createStatRow('Database Size: ', formatBytes(stats.databaseSizeBytes)));
+  container.appendChild(createStatRow('Backup Storage: ', formatBytes(stats.totalBackupDiskUsageBytes)));
+  
+  if (stats.lastMigrationTimestamp) {
+    const date = new Date(`${stats.lastMigrationTimestamp}Z`);
+    container.appendChild(createStatRow('Last Migration: ', date.toLocaleString()));
+  }
+}
+
+async function downloadBackup(backupId) {
+  try {
+    const metadata = await api(`/backups/${backupId}/metadata`);
+    if (!metadata.ok) {
+      alert(`Cannot download: ${metadata.error}`);
+      return;
+    }
+
+    const link = document.createElement('a');
+    link.href = `/api/backups/${backupId}/download`;
+    link.download = `backup_${backupId}.sql.gz`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } catch (error) {
+    alert(`Download failed: ${error.message}`);
+  }
+}
+
+async function showBackupInfo(backupId) {
+  try {
+    const result = await api(`/backups/${backupId}/metadata`);
+    if (!result.ok) {
+      alert(`Failed to fetch backup info: ${result.error}`);
+      return;
+    }
+
+    const m = result.metadata;
+    const info = `
+Backup Information
+==================
+
+Profile: ${m.profileName}
+Source: ${m.sourceHost}/${m.sourceDatabase}
+Status: ${m.status}
+
+File Size: ${formatBytes(m.fileSize || 0)}
+Compression Ratio: ${m.compressionRatio}
+Estimated Uncompressed: ${formatBytes(m.estimatedUncompressed || 0)}
+
+Created: ${new Date(m.createdAt).toLocaleString()}
+Finished: ${m.finishedAt ? new Date(m.finishedAt).toLocaleString() : 'In progress'}
+
+Downloadable: ${m.downloadable ? 'Yes' : 'No'}
+    `;
+    alert(info.trim());
+  } catch (error) {
+    alert(`Failed to load backup info: ${error.message}`);
+  }
+}
+
+async function showDownloadHistory(backupId) {
+  try {
+    const result = await api(`/backups/${backupId}/download-history`);
+    if (!result.ok) {
+      alert(`Failed to fetch download history: ${result.error}`);
+      return;
+    }
+
+    if (!result.history || result.history.length === 0) {
+      alert('No downloads yet for this backup.');
+      return;
+    }
+
+    const history = result.history.map(d => 
+      `${d.username} — ${new Date(d.downloadedAt).toLocaleString()} — ${formatBytes(d.bytesDownloaded || 0)} — Status: ${d.statusCode}`
+    ).join('\n');
+
+    alert(`Download History (${result.count} downloads)\n\n${history}`);
+  } catch (error) {
+    alert(`Failed to load download history: ${error.message}`);
+  }
+}
+
+function card(text) {
+  const item = document.createElement('div');
+  item.className = 'list-item';
+  const label = document.createElement('span');
+  label.textContent = text;
+  item.append(label);
+  return item;
+}
+
+function action(text, handler) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = text;
+  button.addEventListener('click', handler);
+  return button;
+}
+
+(async () => { 
+  // Fetch CSRF token on app load before any state-changing requests
+  await fetchCSRFToken();
+  const result = await api('/auth/me'); 
+  if (result.user) showApp(); 
+  else showLogin(); 
+})();
