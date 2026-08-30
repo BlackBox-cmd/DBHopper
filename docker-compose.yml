@@ -5,7 +5,7 @@ services:
     # Use this image configuration:
     # - For local development: uncomment 'build' below to build from Dockerfile
     # - For production: use the image line and comment out 'build' for fast pulls
-    image: ghcr.io/BlackBox-cmd/dbhopper:latest
+    image: ghcr.io/blackbox-cmd/dbhopper:latest
     # Uncomment the next line to build locally instead of pulling from registry:
     # build: .
     env_file:

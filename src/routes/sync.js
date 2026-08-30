@@ -422,9 +422,12 @@ router.post('/sync/preflight', requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: 'profileId required' });
     }
 
-    const profile = getConnectionProfile(profileId);
-    if (!profile) {
-      return res.status(404).json({ error: `Profile ${profileId} not found` });
+    // Get both source and target connections
+    const sourceConn = getConnectionProfile(profileId, 'source');
+    const targetConn = getConnectionProfile(profileId, 'target');
+    
+    if (!sourceConn || !targetConn) {
+      return res.status(404).json({ error: `Profile ${profileId} not found or missing target connection` });
     }
 
     const checks = {
@@ -434,18 +437,47 @@ router.post('/sync/preflight', requireAuth, async (req, res, next) => {
       incrementalCapability: { passed: false, message: '', tables: [] }
     };
 
+    let dbSourceConn = null;
+    let dbTargetConn = null;
+
     try {
-      // Test connections
-      const sourceConn = await testConnection(profile, 'source');
-      const targetConn = await testConnection(profile, 'target');
+      // Test connections first (quick validation)
+      const sourceResult = await testConnection(sourceConn);
+      const targetResult = await testConnection(targetConn);
+      
+      if (!sourceResult.ok || !targetResult.ok) {
+        throw new Error(sourceResult.error || targetResult.error || 'Connection test failed');
+      }
+
       checks.connectionTest.passed = true;
-      checks.connectionTest.message = 'Both Source and Target connections successful';
+      checks.connectionTest.message = `Both Source and Target connections successful (Source: ${sourceResult.tableCount} tables, Target: ${targetResult.tableCount} tables)`;
+
+      // For conflict detection and capability checks, create live connections
+      const mysql = await import('mysql2/promise');
+
+      dbSourceConn = await mysql.default.createConnection({
+        host: sourceConn.host,
+        port: sourceConn.port ? Number(sourceConn.port) : 3306,
+        user: sourceConn.user,
+        password: sourceConn.password,
+        database: sourceConn.database,
+        ssl: sourceConn.ssl ? {} : undefined,
+        connectTimeout: 8000
+      });
+
+      dbTargetConn = await mysql.default.createConnection({
+        host: targetConn.host,
+        port: targetConn.port ? Number(targetConn.port) : 3306,
+        user: targetConn.user,
+        password: targetConn.password,
+        database: targetConn.database,
+        ssl: targetConn.ssl ? {} : undefined,
+        connectTimeout: 8000
+      });
 
       // Detect conflicts
       try {
-        const sourceDb = profile.source_database_name || profile.database_name;
-        const targetDb = profile.target_database_name || profile.database_name;
-        const conflictData = await detectAllConflicts(sourceConn, targetConn, sourceDb, targetDb);
+        const conflictData = await detectAllConflicts(dbSourceConn, dbTargetConn, sourceConn.database, targetConn.database);
         checks.conflictDetection.passed = conflictData.tablesConflicted === 0;
         checks.conflictDetection.message = conflictData.summary;
         checks.conflictDetection.conflicts = conflictData.conflicts;
@@ -457,7 +489,7 @@ router.post('/sync/preflight', requireAuth, async (req, res, next) => {
       // Detect incremental capability
       if (syncType === 'incremental') {
         try {
-          const capability = await detectIncrementalSyncCapability(sourceConn, profile);
+          const capability = await detectIncrementalSyncCapability(dbSourceConn, sourceConn);
           checks.incrementalCapability.passed = capability.supported && capability.tables.length > 0;
           checks.incrementalCapability.message = capability.warning || 'Incremental sync supported';
           checks.incrementalCapability.tables = capability.tables;
@@ -466,12 +498,13 @@ router.post('/sync/preflight', requireAuth, async (req, res, next) => {
           checks.incrementalCapability.message = `Capability check failed: ${e.message}`;
         }
       }
-
-      sourceConn.end();
-      targetConn.end();
     } catch (error) {
       checks.connectionTest.passed = false;
       checks.connectionTest.message = error.message;
+    } finally {
+      // Clean up database connections
+      if (dbSourceConn) await dbSourceConn.end().catch(() => {});
+      if (dbTargetConn) await dbTargetConn.end().catch(() => {});
     }
 
     const allPassed = Object.values(checks).every(check => check.passed);

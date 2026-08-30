@@ -7,9 +7,9 @@ import { setAuditContext } from '../lib/auditMiddleware.js';
 
 const router = express.Router();
 const selectProfiles = `SELECT id, name,
-  host, port, username, database_name AS database, ssl,
+  host, port, username, database_name AS database, ssl, encrypted_password,
   target_host AS targetHost, target_port AS targetPort, target_username AS targetUsername,
-  target_database_name AS targetDatabase, target_ssl AS targetSsl,
+  target_database_name AS targetDatabase, target_ssl AS targetSsl, target_encrypted_password,
   created_at AS createdAt, updated_at AS updatedAt
   FROM connection_profiles`;
 
@@ -99,8 +99,8 @@ function toProfileResponse(row) {
   return {
     id: row.id,
     name: row.name,
-    source: { host: row.host, port: row.port, user: row.username, database: row.database, ssl: Boolean(row.ssl) },
-    target: row.targetHost ? { host: row.targetHost, port: row.targetPort, user: row.targetUsername, database: row.targetDatabase, ssl: Boolean(row.targetSsl) } : null,
+    source: { host: row.host, port: row.port, user: row.username, password: decrypt(row.encrypted_password), database: row.database, ssl: Boolean(row.ssl) },
+    target: row.targetHost ? { host: row.targetHost, port: row.targetPort, user: row.targetUsername, password: decrypt(row.target_encrypted_password), database: row.targetDatabase, ssl: Boolean(row.targetSsl) } : null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

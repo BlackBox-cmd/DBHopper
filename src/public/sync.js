@@ -8,86 +8,99 @@
 // ============================================================================
 
 class SyncAPI {
+  /**
+   * Constructor that accepts the global api() helper function for CSRF protection.
+   * @param {Function} apiHelper - Global api() function from app.js that handles CSRF tokens
+   */
+  constructor(apiHelper) {
+    this.apiHelper = apiHelper;
+  }
+
   async createSchedule(data) {
-    const response = await fetch('/api/sync/schedules', {
+    const result = await this.apiHelper('/sync/schedules', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data)
     });
-    if (!response.ok) throw new Error((await response.json()).error || 'Failed to create schedule');
-    return response.json();
+    if (!result.ok) throw new Error(result.error || 'Failed to create schedule');
+    return result;
   }
 
   async getSchedules(filters = {}) {
     const params = new URLSearchParams(filters);
-    const response = await fetch(`/api/sync/schedules?${params}`);
-    if (!response.ok) throw new Error('Failed to fetch schedules');
-    return response.json();
+    const result = await this.apiHelper(`/sync/schedules?${params}`, {
+      method: 'GET'
+    });
+    if (!result.ok) throw new Error('Failed to fetch schedules');
+    return result;
   }
 
   async getSchedule(id) {
-    const response = await fetch(`/api/sync/schedules/${id}`);
-    if (!response.ok) throw new Error('Failed to fetch schedule');
-    return response.json();
+    const result = await this.apiHelper(`/sync/schedules/${id}`, {
+      method: 'GET'
+    });
+    if (!result.ok) throw new Error('Failed to fetch schedule');
+    return result;
   }
 
   async updateSchedule(id, data) {
-    const response = await fetch(`/api/sync/schedules/${id}`, {
+    const result = await this.apiHelper(`/sync/schedules/${id}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data)
     });
-    if (!response.ok) throw new Error((await response.json()).error || 'Failed to update schedule');
-    return response.json();
+    if (!result.ok) throw new Error(result.error || 'Failed to update schedule');
+    return result;
   }
 
   async deleteSchedule(id) {
-    const response = await fetch(`/api/sync/schedules/${id}`, {
+    const result = await this.apiHelper(`/sync/schedules/${id}`, {
       method: 'DELETE'
     });
-    if (!response.ok) throw new Error((await response.json()).error || 'Failed to delete schedule');
-    return response.json();
+    if (!result.ok) throw new Error(result.error || 'Failed to delete schedule');
+    return result;
   }
 
   async runSyncNow(id) {
-    const response = await fetch(`/api/sync/schedules/${id}/run-now`, {
+    const result = await this.apiHelper(`/sync/schedules/${id}/run-now`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
+      body: JSON.stringify({})
     });
-    if (!response.ok) throw new Error((await response.json()).error || 'Failed to trigger sync');
-    return response.json();
+    if (!result.ok) throw new Error(result.error || 'Failed to trigger sync');
+    return result;
   }
 
   async cancelSync(jobId) {
-    const response = await fetch(`/api/sync/jobs/${jobId}/cancel`, {
+    const result = await this.apiHelper(`/sync/jobs/${jobId}/cancel`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' }
+      body: JSON.stringify({})
     });
-    if (!response.ok) throw new Error((await response.json()).error || 'Failed to cancel sync');
-    return response.json();
+    if (!result.ok) throw new Error(result.error || 'Failed to cancel sync');
+    return result;
   }
 
   async getSyncLogs(jobId) {
-    const response = await fetch(`/api/sync/jobs/${jobId}/logs`);
-    if (!response.ok) throw new Error('Failed to fetch logs');
-    return response.json();
+    const result = await this.apiHelper(`/sync/jobs/${jobId}/logs`, {
+      method: 'GET'
+    });
+    if (!result.ok) throw new Error('Failed to fetch logs');
+    return result;
   }
 
   async getSyncHistory(scheduleId, limit = 50, offset = 0) {
     const params = new URLSearchParams({ limit, offset });
-    const response = await fetch(`/api/sync/schedules/${scheduleId}/history?${params}`);
-    if (!response.ok) throw new Error('Failed to fetch history');
-    return response.json();
+    const result = await this.apiHelper(`/sync/schedules/${scheduleId}/history?${params}`, {
+      method: 'GET'
+    });
+    if (!result.ok) throw new Error('Failed to fetch history');
+    return result;
   }
 
   async preflightCheck(profileId, syncType = 'incremental') {
-    const response = await fetch('/api/sync/preflight', {
+    const result = await this.apiHelper('/sync/preflight', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ profileId, syncType })
     });
-    if (!response.ok) throw new Error((await response.json()).error || 'Pre-flight check failed');
-    return response.json();
+    if (!result.ok) throw new Error(result.error || 'Pre-flight check failed');
+    return result;
   }
 }
 
@@ -96,8 +109,12 @@ class SyncAPI {
 // ============================================================================
 
 class SyncUI {
-  constructor() {
-    this.api = new SyncAPI();
+  /**
+   * Constructor that accepts the global api() helper function.
+   * @param {Function} apiHelper - Global api() function from app.js that handles CSRF tokens
+   */
+  constructor(apiHelper) {
+    this.api = new SyncAPI(apiHelper);
     this.schedules = [];
     this.currentJob = null;
     this.profiles = [];
@@ -565,7 +582,20 @@ class SyncUI {
 let syncUI;
 
 document.addEventListener('DOMContentLoaded', async () => {
-  syncUI = new SyncUI();
+  // Wait for window.api to be available (initialized in app.js)
+  // Retry up to 10 times (1 second total) in case app.js loads after this event
+  let attempts = 0;
+  while (!window.api && attempts < 10) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    attempts++;
+  }
+
+  if (!window.api) {
+    console.error('Global api() helper not found. Make sure app.js is loaded before sync.js');
+    return;
+  }
+
+  syncUI = new SyncUI(window.api);
   await syncUI.initialize();
   
   // Also initialize when Sync Schedules tab is clicked

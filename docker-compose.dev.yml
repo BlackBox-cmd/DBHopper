@@ -1,0 +1,60 @@
+version: '3.8'
+
+# Development docker-compose for local testing with live code reload
+# Usage: docker compose -f docker-compose.dev.yml up -d --build
+#
+# Features:
+# - Rebuilds image on every 'up' (always fresh code)
+# - Mounts src/ and tests/ volumes for live reload
+# - Exposes Node debugger port (9229)
+# - Reduced health check interval for faster iteration
+# - DEBUG logging enabled
+# - Same data persistence as production
+
+services:
+  dbhopper:
+    # Always build from local Dockerfile in dev mode
+    build:
+      context: .
+      dockerfile: Dockerfile
+    
+    # Environment configuration
+    env_file:
+      - .env
+    environment:
+      # Development-specific settings
+      NODE_ENV: development
+      DEBUG: "dbhopper:*"
+      # Reduce startup delays for faster iteration
+      POOL_CONNECT_TIMEOUT: 5000
+    
+    # Port mappings
+    ports:
+      # Main application port
+      - "${DBHOPPER_PORT:-8080}:8080"
+      # Node inspector/debugger (Chrome DevTools, VS Code Debugger)
+      - "9229:9229"
+    
+    # Volume mounts for live code reload
+    volumes:
+      # Mount source code for instant updates without rebuild
+      - ./src:/app/src:ro
+      # Mount tests for instant test updates
+      - ./tests:/app/tests:ro
+      # Persistent data volume (same as production)
+      - dbhopper-data:/data
+    
+    # Always restart on crash
+    restart: unless-stopped
+    
+    # Faster health checks for development (30s → 10s interval)
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 2
+      start_period: 5s
+
+volumes:
+  dbhopper-data:
+    driver: local

@@ -99,7 +99,7 @@ function writeFormConnection(form, connection) {
   form.elements.host.value = connection.host;
   form.elements.port.value = connection.port;
   form.elements.user.value = connection.user;
-  form.elements.password.value = '';
+  form.elements.password.value = connection.password;
   form.elements.database.value = connection.database;
   form.elements.ssl.checked = Boolean(connection.ssl);
 }
@@ -605,3 +605,9 @@ function action(text, handler) {
   if (result.user) showApp(); 
   else showLogin(); 
 })();
+
+/**
+ * Export api() helper globally for other scripts (e.g., sync.js).
+ * This allows sync.js and other modules to use the global CSRF token management.
+ */
+window.api = api;
