@@ -164,6 +164,27 @@ Keep the encryption key unchanged for as long as saved profiles are needed.
 Changing `CREDENTIAL_ENCRYPTION_KEY` makes existing saved passwords impossible
 to decrypt.
 
+### Move saved profiles to another host
+
+DBHopper can export and import profiles without moving the whole SQLite
+application database:
+
+1. On the old host, open **Settings → Portable profiles** and enter your current
+   administrator password to export the profile JSON.
+2. Transfer the file securely; it contains encrypted credentials and connection
+   metadata.
+3. Configure the new host with the **same** `CREDENTIAL_ENCRYPTION_KEY` used on
+   the old host. Keep this key in your deployment secret store; do not put it in
+   the export file or source control.
+4. Sign in on the new host, open **Settings → Portable profiles**, select the
+   exported JSON, and enter the administrator password to import it.
+5. Test each imported Source and Target connection.
+
+Import adds profiles and rejects name conflicts rather than overwriting existing
+profiles. Profile export does not include backup archives, users, sessions, or
+schedules. To move the complete DBHopper installation, migrate the `/data`
+volume and preserve the same encryption key instead.
+
 ## Using DBHopper
 
 ### Migrate a database

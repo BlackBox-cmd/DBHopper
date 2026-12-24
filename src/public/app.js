@@ -376,6 +376,30 @@ $('#replication-target-form').addEventListener('submit', async (event) => {
   if (result.ok) { event.target.reset(); await loadManagementData(); }
 });
 
+$('#profiles-export-btn').addEventListener('click', async () => {
+  const password = $('#profiles-export-password').value;
+  const response = await fetch('/api/settings/profiles/export', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.csrfToken }, body: JSON.stringify({ currentPassword: password }) });
+  if (!response.ok) { const error = await response.json().catch(() => ({})); $('#profiles-portability-message').textContent = error.error || 'Profile export failed.'; return; }
+  const blob = await response.blob();
+  const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'dbhopper-profiles.json'; link.click(); URL.revokeObjectURL(link.href);
+  $('#profiles-portability-message').textContent = 'Profiles exported.';
+});
+
+$('#profiles-import-btn').addEventListener('click', async () => {
+  const file = $('#profiles-import-file').files[0];
+  if (!file) return;
+  try {
+    const exportData = JSON.parse(await file.text());
+    const result = await api('/settings/profiles/import', { method: 'POST', body: JSON.stringify({ currentPassword: $('#profiles-import-password').value, exportData }) });
+    const message = $('#profiles-portability-message');
+    message.textContent = result.ok ? `Imported ${result.imported} profiles.` : result.error;
+    message.className = `status ${result.ok ? 'ok' : 'error'}`;
+    if (result.ok) await loadManagementData();
+  } catch (error) {
+    $('#profiles-portability-message').textContent = `Import failed: ${error.message}`;
+  }
+});
+
 $('#test-discord-alert-btn').addEventListener('click', async () => {
   const message = $('#discord-alert-message');
   message.textContent = 'Sending…';

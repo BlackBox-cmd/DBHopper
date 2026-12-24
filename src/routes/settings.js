@@ -221,6 +221,35 @@ router.delete('/settings/users/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+router.post('/settings/profiles/export', (req, res) => {
+  if (!verifyCurrentPassword(req, req.body?.currentPassword)) return res.status(403).json({ ok: false, error: 'Current password is incorrect' });
+  const exportedAt = new Date().toISOString();
+  const profiles = getDatabase().prepare(`SELECT name, host, port, username, database_name, ssl, encrypted_password,
+    target_host, target_port, target_username, target_database_name, target_ssl, target_encrypted_password
+    FROM connection_profiles ORDER BY name COLLATE NOCASE`).all().map((profile) => ({
+    name: profile.name,
+    source: toExportConnection(profile, ''),
+    target: profile.target_host ? toExportConnection(profile, 'target_') : null,
+  }));
+  setAuditContext(req, 'config_changed', 'profile', null, 'Profiles exported', { profileCount: profiles.length });
+  res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="dbhopper-profiles-${exportedAt.slice(0, 10)}.json"`, 'Cache-Control': 'no-store' });
+  res.json({ format: 'dbhopper-profile-export', version: 1, exportedAt, credentialsIncluded: true, encryption: { algorithm: 'aes-256-gcm', keyFingerprint: getEncryptionKeyFingerprint() }, profiles });
+});
+
+router.post('/settings/profiles/import', (req, res) => {
+  if (!verifyCurrentPassword(req, req.body?.currentPassword)) return res.status(403).json({ ok: false, error: 'Current password is incorrect' });
+  let profiles;
+  try { profiles = validateProfileImport(req.body?.exportData); } catch (error) { return res.status(400).json({ ok: false, error: error.message }); }
+  const db = getDatabase();
+  const existing = new Set(db.prepare('SELECT name FROM connection_profiles').all().map((profile) => profile.name));
+  const conflicts = profiles.filter((profile) => existing.has(profile.name)).map((profile) => profile.name);
+  if (conflicts.length) return res.status(409).json({ ok: false, error: `Profile names already exist: ${conflicts.join(', ')}` });
+  const insert = db.prepare(`INSERT INTO connection_profiles (name, host, port, username, database_name, ssl, encrypted_password, target_host, target_port, target_username, target_database_name, target_ssl, target_encrypted_password, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const created = db.transaction(() => profiles.map((profile) => insert.run(profile.name, profile.source.host, profile.source.port, profile.source.user, profile.source.database, profile.source.ssl ? 1 : 0, profile.source.encryptedPassword, profile.target?.host || null, profile.target?.port || null, profile.target?.user || null, profile.target?.database || null, profile.target?.ssl ? 1 : 0, profile.target?.encryptedPassword || null, req.session.user.id).lastInsertRowid))();
+  setAuditContext(req, 'config_changed', 'profile', null, 'Profiles imported', { profileCount: created.length });
+  res.status(201).json({ ok: true, imported: created.length });
+});
+
 router.post('/settings/export', (req, res) => {
   if (!verifyCurrentPassword(req, req.body?.currentPassword)) return res.status(403).json({ ok: false, error: 'Current password is incorrect' });
   const exportedAt = new Date().toISOString();
@@ -321,6 +350,16 @@ function validateImport(data) {
   return { users, profiles, schedules };
 }
 
+function validateProfileImport(data) {
+  if (!data || data.format !== 'dbhopper-profile-export' || data.version !== 1 || !data.credentialsIncluded || data.encryption?.keyFingerprint !== getEncryptionKeyFingerprint() || !Array.isArray(data.profiles)) {
+    throw new Error('Unsupported profile export or encryption key mismatch');
+  }
+  if (data.profiles.length > 1000) throw new Error('The profile export exceeds supported limits');
+  const profiles = data.profiles.map(validateImportedProfile);
+  ensureUnique(profiles, (profile) => profile.name, 'profile names');
+  return profiles;
+}
+
 function validateImportedUser(user) {
   const username = sanitizeUsername(user?.username);
   const role = sanitizeRole(user?.role);
@@ -332,7 +371,7 @@ function validateImportedUser(user) {
 function validateImportedProfile(profile) {
   const name = sanitizeName(profile?.name);
   if (!name) throw new Error('The export contains an invalid profile name');
-  return { name, source: validateImportedConnection(profile.source), target: validateImportedConnection(profile.target) };
+  return { name, source: validateImportedConnection(profile.source), target: profile.target ? validateImportedConnection(profile.target) : null };
 }
 
 function validateImportedConnection(connection) {
