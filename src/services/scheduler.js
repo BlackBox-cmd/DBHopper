@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { getDatabase } from '../lib/database.js';
 import { runBackup, applyRetention } from './backupRunner.js';
+import { evaluateOperationalAlerts } from './operationsAlerts.js';
 
 const tasks = new Map(); // Map of { taskKey: cronTask }
 let syncRunnerModule = null; // Lazy-loaded to avoid circular imports
@@ -8,6 +9,11 @@ let syncRunnerModule = null; // Lazy-loaded to avoid circular imports
 export function startScheduler() {
   reloadSchedules();
   applyRetention();
+  const alertTask = cron.schedule('*/5 * * * *', async () => {
+    try { await evaluateOperationalAlerts(); }
+    catch (error) { console.error(`Operational alert delivery failed: ${error.message}`); }
+  }, { name: 'operations-alerts' });
+  tasks.set('operations-alerts', alertTask);
 }
 
 /**

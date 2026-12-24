@@ -14,7 +14,7 @@
       <form id="login-form"><label>Username <input name="username" autocomplete="username" required /></label><label>Password <input name="password" type="password" autocomplete="current-password" required /></label><button>Sign in</button><p id="login-error" class="status error"></p></form>
     </section>
     <section id="app-view" hidden>
-      <nav><button data-view="migrate" class="active">Migration</button><button data-view="profiles">Profiles</button><button data-view="backups">Backups</button><button data-view="sync-schedules">Sync Schedules</button><button data-view="settings">Settings</button></nav>
+      <nav><button data-view="migrate" class="active">Migration</button><button data-view="profiles">Profiles</button><button data-view="backups">Backups</button><button data-view="sync-schedules">Sync Schedules</button><button data-view="replication">Replicas</button><button data-view="settings">Settings</button></nav>
       <section id="migrate-view" class="view">
         <div class="profile-loader"><label>Migration profile <select id="migration-profile"><option value="">Choose a saved source + target pair</option></select></label><button id="load-profile-btn" type="button" disabled>Load profile</button></div>
         <div class="conn-grid">
@@ -26,6 +26,33 @@
       </section>
       <section id="profiles-view" class="view" hidden><div class="split"><form id="profile-form" class="conn-card"><h2>Save migration profile</h2><label>Name <input name="name" required placeholder="Production to reporting" /></label><fieldset><legend>Source connection</legend><label>Host <input name="sourceHost" required /></label><label>Port <input name="sourcePort" value="3306" /></label><label>User <input name="sourceUser" required /></label><label>Password <input name="sourcePassword" type="password" required /></label><label>Database <input name="sourceDatabase" required /></label><label class="checkbox"><input name="sourceSsl" type="checkbox" /> Require SSL</label></fieldset><fieldset><legend>Target connection</legend><label>Host <input name="targetHost" required /></label><label>Port <input name="targetPort" value="3306" /></label><label>User <input name="targetUser" required /></label><label>Password <input name="targetPassword" type="password" required /></label><label>Database <input name="targetDatabase" required /></label><label class="checkbox"><input name="targetSsl" type="checkbox" /> Require SSL</label></fieldset><button>Save profile</button><p id="profile-message" class="status"></p></form><div><h2>Saved profiles</h2><div id="profiles-list" class="stack"></div></div></div></section>
       <section id="backups-view" class="view" hidden><div class="split"><form id="schedule-form" class="conn-card"><h2>Schedule backup</h2><label>Schedule name <input name="name" required placeholder="Daily production backup" /></label><label>Backup source profile <select name="profileId" id="schedule-profile" required></select></label><p class="hint">Backups always use the profile's Source connection.</p><label>Cron expression <input name="cronExpression" value="0 2 * * *" required /></label><p class="hint">Example: <code>0 2 * * *</code> runs daily at 02:00.</p><label>Retention days <input name="retentionDays" type="number" min="1" value="30" required /></label><button>Create schedule</button><p id="schedule-message" class="status"></p></form><div><h2>Backup schedules</h2><div id="schedules-list" class="stack"></div></div></div><h2>Recent backups</h2><div id="runs-list" class="stack"></div></section>
+      <section id="replication-view" class="view" hidden>
+        <div class="split">
+          <form id="replication-group-form" class="conn-card">
+            <h2>Create replication group</h2>
+            <label>Name <input name="name" required placeholder="Production replicas" /></label>
+            <label>Source profile <select name="sourceProfileId" id="replication-source-profile" required></select></label>
+            <label>Mode <select name="mode"><option value="scheduled">Scheduled</option><option value="continuous">Continuous (planned)</option></select></label>
+            <label>Conflict policy <select name="conflictPolicy"><option value="source_wins">Source wins</option><option value="target_wins">Target wins</option><option value="skip">Skip conflicts</option></select></label>
+            <button>Create group</button><p id="replication-group-message" class="status"></p>
+          </form>
+          <div>
+            <h2>Replication groups</h2>
+            <div id="replication-groups-list" class="stack"></div>
+            <form id="replication-target-form" class="conn-card" hidden>
+              <h3>Add replica target</h3>
+              <input name="groupId" type="hidden" />
+              <label>Target name <input name="targetName" required maxlength="120" /></label>
+              <label>Target connection profile <select name="profileId" id="replication-target-profile" required></select></label>
+              <label>Priority <input name="priority" type="number" min="0" value="0" /></label>
+              <button>Add target</button><p id="replication-target-message" class="status"></p>
+            </form>
+          </div>
+          </div>
+          <section class="settings-section"><h2>Replica health</h2><div id="replication-health-list" class="stack"></div></section>
+          <section class="settings-section"><h2>Backup and restore health</h2><div id="backup-health-list" class="stack"></div></section>
+          <section class="settings-section"><h2>Operational alerts</h2><div id="ops-alerts-list" class="stack"></div><button id="test-discord-alert-btn" type="button">Send Discord test alert</button><p id="discord-alert-message" class="status"></p></section>
+      </section>
       <section id="settings-view" class="view" hidden>
         <div class="settings-heading"><div><h2>Settings</h2><p class="hint">Manage your account and DBHopper configuration.</p></div><span id="current-role" class="badge"></span></div>
         <div class="settings-grid">

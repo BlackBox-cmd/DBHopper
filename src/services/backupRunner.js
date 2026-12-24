@@ -4,7 +4,8 @@ import { spawn } from 'child_process';
 import { pipeline } from 'stream/promises';
 import { createGzip, createGunzip } from 'zlib';
 import crypto from 'crypto';
-import { getDatabase } from '../lib/database.js';
+import { getDatabase, getBackupScheduleDestinations, recordBackupDestinationRun } from '../lib/database.js';
+import { writeBackupToDestination } from './backupDestinations.js';
 import { config } from '../lib/config.js';
 import { getConnectionProfile } from '../routes/profiles.js';
 
@@ -90,6 +91,21 @@ export async function runBackup(profileId, scheduleId = null) {
     
     const size = fs.statSync(outputPath).size;
     appendLog(`Backup completed: ${filename} (${size} bytes)${backupEncryptionKey ? ' [encrypted]' : ''}`);
+
+    const destinations = scheduleId ? getBackupScheduleDestinations(scheduleId) : [];
+    let requiredDestinationFailed = false;
+    for (const destination of destinations) {
+      try {
+        const uploaded = await writeBackupToDestination(outputPath, destination);
+        recordBackupDestinationRun(runId, destination.id, 'completed', uploaded.objectPath);
+        appendLog(`Backup copied to ${destination.name}: ${uploaded.objectPath}`);
+      } catch (destinationError) {
+        recordBackupDestinationRun(runId, destination.id, 'failed', null, destinationError.message);
+        appendLog(`Backup destination ${destination.name} failed: ${destinationError.message}`);
+        if (destination.required) requiredDestinationFailed = true;
+      }
+    }
+    if (requiredDestinationFailed) throw new Error('One or more required backup destinations failed');
     
     // Generate checksum after backup completes
     try {

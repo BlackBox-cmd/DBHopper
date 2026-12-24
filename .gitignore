@@ -5,3 +5,5 @@ test/
 .env
 *.log
 package-lock.json
+.flowbaby/
+.github/

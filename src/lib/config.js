@@ -21,6 +21,10 @@ export const config = {
   backupEncryptionKey: process.env.BACKUP_ENCRYPTION_KEY || null,
   maxConcurrentMigrations: Number(process.env.MAX_CONCURRENT_MIGRATIONS || 1),
   maxConcurrentBackups: Number(process.env.MAX_CONCURRENT_BACKUPS || 2),
+  discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || null,
+  replicationLagAlertSeconds: Number(process.env.REPLICATION_LAG_ALERT_SECONDS || 300),
+  backupStaleHours: Number(process.env.BACKUP_STALE_HOURS || 24),
+  alertCooldownMs: Number(process.env.ALERT_COOLDOWN_MS || 15 * 60 * 1000),
 };
 
 export function validateProductionConfig() {

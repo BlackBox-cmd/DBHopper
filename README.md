@@ -269,7 +269,69 @@ Cron expressions use the format accepted by `node-cron`, for example:
 The container timezone controls when schedules run. Configure the host/container
 timezone according to the deployment environment.
 
-## Advanced Features
+## Replication and backup roadmap
+
+DBHopper treats **replicas** and **backups** as separate recovery and availability
+features:
+
+- A **replica** is a one-way, source-to-target MySQL copy intended to stay
+  available for reads or failover. Replica targets are managed by DBHopper and
+  are not treated as independent writable sources.
+- A **backup** is an immutable, point-in-time archive intended for recovery,
+  compliance, and restore testing. A backup does not participate in replication.
+
+### Phase 1 decisions
+
+The first replication release follows these boundaries:
+
+- Replication is one-way: **source -> target**.
+- One source may have multiple replica targets.
+- The initial implementation supports full database replication first; table
+  selection and transformations are future extensions.
+- Replication is application-managed logical replication. DBHopper will not
+  automatically configure MySQL server-level binlog replication in the first
+  release because hosted MySQL providers expose different privileges and
+  settings.
+- Scheduled replication is the initial operating mode. Near-real-time binlog
+  replication is a later extension.
+- Replica targets are expected to be read-only from DBHopper's perspective.
+- A replica run must complete preflight checks and post-copy verification before
+  the target is reported healthy.
+- Incremental replication must preserve inserts, updates, and deletes. Tables
+  that cannot safely support the selected change-detection method must require
+  a full resynchronization instead of silently skipping changes.
+- Destructive target operations are never implicit. A non-empty target requires
+  an explicit confirmation before it can be replaced.
+
+The existing **Sync** feature remains available for general scheduled
+source-to-target synchronization. A future replica feature will introduce an
+explicit replica lifecycle (create, pause, resume, repair, verify, and remove)
+without changing the meaning of existing sync schedules.
+
+### Planned replica concepts
+
+The implementation will use these concepts:
+
+- **Replication group** — one source and its replica policy.
+- **Replication target** — one destination database belonging to a group.
+- **Replication job** — one initial copy, full resync, incremental run, repair,
+  or verification operation.
+- **Replication checkpoint** — the durable source position or timestamp used to
+  resume incremental work safely.
+- **Replication health** — last successful run, lag, verification state, and
+  last error for each target.
+
+The first schema change will add these concepts alongside the existing profile,
+backup, and sync tables. Existing profiles and schedules will remain
+backward-compatible.
+
+### Planned backup concepts
+
+Backups will remain independent from replica targets. The existing local backup
+directory is the first destination. Additional destinations such as
+S3-compatible object storage may be added later, with per-destination checksum,
+retention, and upload status. A backup is fully successful only when every
+destination marked as required has been verified.
 
 ### Audit Logging
 
@@ -319,6 +381,21 @@ Only one migration can run at a time. Subsequent migration requests are queued:
   manage users and global settings.
 - **Path Traversal Protection:** Backup download endpoints validate all file
   paths to prevent directory traversal attacks.
+
+### Operations alerts and Discord
+
+DBHopper checks replica health, replication lag, recent backup success, backup
+destination failures, and restore failures every five minutes. Set
+`DISCORD_WEBHOOK_URL` to a Discord incoming-webhook URL to send alert summaries
+to a channel. The webhook URL is a secret: store it only in the deployment
+`.env` or secret manager, never in source control. Discord mentions are disabled
+in alert payloads. Repeated unchanged alert sets are rate-limited by
+`ALERT_COOLDOWN_MS`.
+
+Tune thresholds with `REPLICATION_LAG_ALERT_SECONDS` and `BACKUP_STALE_HOURS`.
+The **Send Discord test alert** action sends the current alert set; to verify
+configuration before any issues exist, temporarily create a known alert (such
+as a short backup-stale threshold) and restore the normal value afterward.
 
 ## Environment variables
 

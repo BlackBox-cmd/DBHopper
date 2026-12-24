@@ -4,7 +4,8 @@ import path from 'path';
 import fs from 'fs';
 import { pipeline } from 'stream/promises';
 import { createGunzip } from 'zlib';
-import { getDatabase, recordDownloadEvent, getBackupMetadata, getBackupDownloadHistory } from '../lib/database.js';
+import { getDatabase, recordDownloadEvent, getBackupMetadata, getBackupDownloadHistory, createBackupDestination, getBackupDestinations, getBackupDestination, setBackupScheduleDestination, getBackupScheduleDestinations } from '../lib/database.js';
+import { encrypt } from '../lib/security.js';
 import { validateBackupPath, canDownloadBackup, parseRangeHeader, calculateCompressionMetrics } from '../lib/backupSecurity.js';
 import { applyRetention, runBackup, createDecryptTransform, verifyBackupChecksum } from '../services/backupRunner.js';
 import { reloadSchedules } from '../services/scheduler.js';
@@ -12,11 +13,50 @@ import { getConnectionProfile } from './profiles.js';
 import { config } from '../lib/config.js';
 import { logEvent } from '../services/auditLog.js';
 import { setAuditContext } from '../lib/auditMiddleware.js';
+import { restoreBackup } from '../services/restoreRunner.js';
 
 const router = express.Router();
 const schedulesQuery = `SELECT s.id, s.name, s.profile_id AS profileId, p.name AS profileName, s.cron_expression AS cronExpression,
   s.retention_days AS retentionDays, s.enabled, s.created_at AS createdAt, s.updated_at AS updatedAt
   FROM backup_schedules s JOIN connection_profiles p ON p.id = s.profile_id ORDER BY s.name`;
+
+router.get('/backup-destinations', (_req, res) => {
+  const destinations = getBackupDestinations().map(({ encrypted_credentials, configuration, ...destination }) => ({ ...destination, configuration }));
+  res.json({ ok: true, destinations });
+});
+
+router.post('/backup-destinations', (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const type = req.body?.type;
+  const configuration = req.body?.configuration;
+  const credentials = req.body?.credentials;
+  if (!name || name.length > 120 || !['local', 's3'].includes(type) || !configuration || (type === 's3' && (!credentials?.accessKeyId || !credentials?.secretAccessKey))) {
+    return res.status(400).json({ ok: false, error: 'A name, supported type, configuration, and valid credentials are required' });
+  }
+  try {
+    const destination = createBackupDestination(name, type, configuration, credentials ? encrypt(JSON.stringify(credentials)) : null);
+    res.status(201).json({ ok: true, destination: { id: destination.id, name: destination.name, type: destination.type, configuration: destination.configuration, enabled: destination.enabled } });
+  } catch (error) {
+    res.status(400).json({ ok: false, error: error.message.includes('UNIQUE') ? 'A destination with that name already exists' : 'Could not create backup destination' });
+  }
+});
+
+router.delete('/backup-destinations/:id', (req, res) => {
+  const result = getDatabase().prepare('DELETE FROM backup_destinations WHERE id = ?').run(Number(req.params.id));
+  if (!result.changes) return res.status(404).json({ ok: false, error: 'Backup destination not found' });
+  res.json({ ok: true });
+});
+
+router.put('/backup-schedules/:scheduleId/destinations/:destinationId', (req, res) => {
+  const scheduleId = Number(req.params.scheduleId);
+  const destinationId = Number(req.params.destinationId);
+  if (!getDatabase().prepare('SELECT id FROM backup_schedules WHERE id = ?').get(scheduleId)) return res.status(404).json({ ok: false, error: 'Schedule not found' });
+  if (!getBackupDestination(destinationId)) return res.status(404).json({ ok: false, error: 'Backup destination not found' });
+  setBackupScheduleDestination(scheduleId, destinationId, req.body?.required !== false);
+  res.json({ ok: true, destinations: getBackupScheduleDestinations(scheduleId) });
+});
+
+router.get('/backup-schedules/:id/destinations', (req, res) => res.json({ ok: true, destinations: getBackupScheduleDestinations(Number(req.params.id)) }));
 
 router.get('/backup-schedules', (_req, res) => res.json({ ok: true, schedules: getDatabase().prepare(schedulesQuery).all() }));
 
@@ -71,6 +111,53 @@ router.post('/backup-schedules/:id/run', async (req, res) => {
   } catch (error) { 
     res.status(500).json({ ok: false, error: error.message }); 
   }
+});
+
+router.post('/backups/:id/restore', async (req, res) => {
+  const backupId = Number(req.params.id);
+  const targetProfileId = Number(req.body?.targetProfileId);
+  if (!Number.isInteger(backupId) || !Number.isInteger(targetProfileId)) return res.status(400).json({ ok: false, error: 'A valid backup ID and target profile are required' });
+  try {
+    const restore = await restoreBackup(backupId, targetProfileId, {
+      confirmTarget: req.body?.confirmTarget === true,
+      requireChecksum: req.body?.requireChecksum !== false,
+      timeoutMinutes: req.body?.timeoutMinutes,
+    });
+    setAuditContext(req, 'backup_restored', 'backup', backupId.toString(), 'Backup restored', { targetProfileId, restoreId: restore.id });
+    res.json({ ok: true, restore });
+  } catch (error) {
+    res.status(409).json({ ok: false, error: error.message });
+  }
+});
+
+router.get('/backups/:id/restore-history', (req, res) => {
+  const backupId = Number(req.params.id);
+  const backup = getDatabase().prepare('SELECT id FROM backup_runs WHERE id = ?').get(backupId);
+  if (!backup) return res.status(404).json({ ok: false, error: 'Backup not found' });
+  const history = getDatabase().prepare('SELECT * FROM restore_runs WHERE backup_id = ? ORDER BY id DESC').all(backupId);
+  res.json({ ok: true, history });
+});
+
+router.get('/backup-monitoring', (_req, res) => {
+  const db = getDatabase();
+  const backupRuns = db.prepare(`
+    SELECT id, status, started_at AS startedAt, finished_at AS finishedAt, size_bytes AS sizeBytes
+    FROM backup_runs ORDER BY id DESC LIMIT 50
+  `).all();
+  const destinationRuns = db.prepare(`
+    SELECT rd.id, rd.backup_id AS backupId, rd.status, rd.object_path AS objectPath,
+      rd.error_message AS errorMessage, rd.completed_at AS completedAt,
+      d.name AS destinationName, d.type AS destinationType
+    FROM backup_run_destinations rd JOIN backup_destinations d ON d.id = rd.destination_id
+    ORDER BY rd.id DESC LIMIT 100
+  `).all();
+  const restoreRuns = db.prepare(`
+    SELECT id, backup_id AS backupId, target_profile_id AS targetProfileId, status,
+      checksum_valid AS checksumValid, started_at AS startedAt, finished_at AS finishedAt,
+      error_message AS errorMessage
+    FROM restore_runs ORDER BY id DESC LIMIT 50
+  `).all();
+  res.json({ ok: true, backupRuns, destinationRuns, restoreRuns });
 });
 
 router.get('/backup-runs', (_req, res) => {

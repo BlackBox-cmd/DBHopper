@@ -95,6 +95,46 @@ export function initializeDatabase() {
     );
     CREATE INDEX IF NOT EXISTS idx_backup_runs_started ON backup_runs(started_at);
     CREATE INDEX IF NOT EXISTS idx_backup_runs_status ON backup_runs(status);
+    CREATE TABLE IF NOT EXISTS backup_destinations (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      type TEXT NOT NULL CHECK(type IN ('local', 's3')),
+      configuration_json TEXT NOT NULL,
+      encrypted_credentials TEXT,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS backup_schedule_destinations (
+      schedule_id INTEGER NOT NULL REFERENCES backup_schedules(id) ON DELETE CASCADE,
+      destination_id INTEGER NOT NULL REFERENCES backup_destinations(id) ON DELETE CASCADE,
+      required INTEGER NOT NULL DEFAULT 1 CHECK(required IN (0, 1)),
+      PRIMARY KEY(schedule_id, destination_id)
+    );
+    CREATE TABLE IF NOT EXISTS backup_run_destinations (
+      id INTEGER PRIMARY KEY,
+      backup_id INTEGER NOT NULL REFERENCES backup_runs(id) ON DELETE CASCADE,
+      destination_id INTEGER NOT NULL REFERENCES backup_destinations(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('pending', 'completed', 'failed')),
+      object_path TEXT,
+      error_message TEXT,
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_backup_run_destinations_backup ON backup_run_destinations(backup_id);
+    CREATE INDEX IF NOT EXISTS idx_backup_run_destinations_status ON backup_run_destinations(status);
+    CREATE TABLE IF NOT EXISTS restore_runs (
+      id INTEGER PRIMARY KEY,
+      backup_id INTEGER NOT NULL REFERENCES backup_runs(id) ON DELETE CASCADE,
+      target_profile_id INTEGER NOT NULL REFERENCES connection_profiles(id) ON DELETE RESTRICT,
+      status TEXT NOT NULL CHECK(status IN ('running', 'completed', 'failed', 'cancelled')),
+      checksum_valid INTEGER,
+      started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      finished_at TEXT,
+      error_message TEXT,
+      log_text TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_restore_runs_backup ON restore_runs(backup_id);
+    CREATE INDEX IF NOT EXISTS idx_restore_runs_status ON restore_runs(status);
     CREATE TABLE IF NOT EXISTS backup_downloads (
       id INTEGER PRIMARY KEY,
       backup_id INTEGER NOT NULL REFERENCES backup_runs(id) ON DELETE CASCADE,
@@ -290,6 +330,75 @@ export function initializeDatabase() {
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_sync_log_schedule_id ON sync_log(schedule_id);
+    CREATE TABLE IF NOT EXISTS replication_groups (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      source_profile_id INTEGER NOT NULL REFERENCES connection_profiles(id) ON DELETE RESTRICT,
+      mode TEXT NOT NULL DEFAULT 'scheduled' CHECK(mode IN ('scheduled', 'continuous')),
+      conflict_policy TEXT NOT NULL DEFAULT 'source_wins' CHECK(conflict_policy IN ('source_wins', 'target_wins', 'skip')),
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+      created_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_replication_groups_source_profile ON replication_groups(source_profile_id);
+    CREATE INDEX IF NOT EXISTS idx_replication_groups_enabled ON replication_groups(enabled);
+    CREATE TABLE IF NOT EXISTS replication_targets (
+      id INTEGER PRIMARY KEY,
+      group_id INTEGER NOT NULL REFERENCES replication_groups(id) ON DELETE CASCADE,
+      profile_id INTEGER NOT NULL REFERENCES connection_profiles(id) ON DELETE RESTRICT,
+      target_name TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+      priority INTEGER NOT NULL DEFAULT 0,
+      last_success_at TEXT,
+      last_failure_at TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(group_id, profile_id),
+      UNIQUE(group_id, target_name)
+    );
+    CREATE INDEX IF NOT EXISTS idx_replication_targets_group ON replication_targets(group_id);
+    CREATE INDEX IF NOT EXISTS idx_replication_targets_profile ON replication_targets(profile_id);
+    CREATE INDEX IF NOT EXISTS idx_replication_targets_enabled ON replication_targets(enabled);
+    CREATE TABLE IF NOT EXISTS replication_jobs (
+      id INTEGER PRIMARY KEY,
+      group_id INTEGER NOT NULL REFERENCES replication_groups(id) ON DELETE CASCADE,
+      target_id INTEGER NOT NULL REFERENCES replication_targets(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL UNIQUE,
+      type TEXT NOT NULL CHECK(type IN ('initial', 'full', 'incremental', 'repair', 'verification')),
+      status TEXT NOT NULL CHECK(status IN ('pending', 'queued', 'running', 'verifying', 'done', 'failed', 'cancelled', 'timedout')),
+      rows_synced INTEGER NOT NULL DEFAULT 0,
+      rows_failed INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      ended_at TEXT,
+      error_message TEXT,
+      log_text TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_replication_jobs_group ON replication_jobs(group_id);
+    CREATE INDEX IF NOT EXISTS idx_replication_jobs_target ON replication_jobs(target_id);
+    CREATE INDEX IF NOT EXISTS idx_replication_jobs_status ON replication_jobs(status);
+    CREATE INDEX IF NOT EXISTS idx_replication_jobs_started_at ON replication_jobs(started_at);
+    CREATE TABLE IF NOT EXISTS replication_checkpoints (
+      id INTEGER PRIMARY KEY,
+      target_id INTEGER NOT NULL UNIQUE REFERENCES replication_targets(id) ON DELETE CASCADE,
+      source_position TEXT,
+      source_timestamp TEXT,
+      checksum TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_replication_checkpoints_target ON replication_checkpoints(target_id);
+    CREATE TABLE IF NOT EXISTS replication_health (
+      id INTEGER PRIMARY KEY,
+      target_id INTEGER NOT NULL UNIQUE REFERENCES replication_targets(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'unknown' CHECK(status IN ('unknown', 'healthy', 'degraded', 'failed', 'paused')),
+      lag_seconds INTEGER,
+      last_error TEXT,
+      last_checked_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_replication_health_status ON replication_health(status);
   `);
   ensurePairedProfileColumns();
   ensureUserColumns();
@@ -762,6 +871,196 @@ export function recordDownloadEvent(backupId, userId, bytesDownloaded, httpStatu
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(backupId, userId, bytesDownloaded || 0, httpStatus === 200 || httpStatus === 206 ? 1 : 0, httpStatus, errorMessage || null, userAgent || null, ipAddress || null);
   return result.lastInsertRowid;
+}
+
+// ============================================================================
+// Restore Helpers
+// ============================================================================
+
+export function createRestoreRun(backupId, targetProfileId) {
+  const result = db.prepare(`INSERT INTO restore_runs (backup_id, target_profile_id, status) VALUES (?, ?, 'running')`).run(backupId, targetProfileId);
+  return db.prepare('SELECT * FROM restore_runs WHERE id = ?').get(result.lastInsertRowid);
+}
+
+export function updateRestoreRun(id, status, values = {}) {
+  db.prepare(`
+    UPDATE restore_runs SET status = ?, checksum_valid = COALESCE(?, checksum_valid),
+      finished_at = CASE WHEN ? IN ('completed', 'failed', 'cancelled') THEN CURRENT_TIMESTAMP ELSE finished_at END,
+      error_message = COALESCE(?, error_message), log_text = COALESCE(?, log_text)
+    WHERE id = ?
+  `).run(status, values.checksumValid ?? null, status, values.errorMessage ?? null, values.logText ?? null, id);
+  return db.prepare('SELECT * FROM restore_runs WHERE id = ?').get(id);
+}
+
+export function getRestoreRun(id) {
+  return db.prepare('SELECT * FROM restore_runs WHERE id = ?').get(id) || null;
+}
+
+export function getRestoreHistory(backupId) {
+  return db.prepare('SELECT * FROM restore_runs WHERE backup_id = ? ORDER BY id DESC').all(backupId);
+}
+
+// ============================================================================
+// Backup Destination Helpers
+// ============================================================================
+
+export function createBackupDestination(name, type, configuration, encryptedCredentials = null) {
+  const result = db.prepare(`
+    INSERT INTO backup_destinations (name, type, configuration_json, encrypted_credentials)
+    VALUES (?, ?, ?, ?)
+  `).run(name, type, JSON.stringify(configuration), encryptedCredentials);
+  return getBackupDestination(result.lastInsertRowid);
+}
+
+export function getBackupDestination(destinationId) {
+  const row = db.prepare('SELECT * FROM backup_destinations WHERE id = ?').get(destinationId);
+  return row ? { ...row, configuration: JSON.parse(row.configuration_json) } : null;
+}
+
+export function getBackupDestinations() {
+  return db.prepare('SELECT * FROM backup_destinations ORDER BY name').all()
+    .map((row) => ({ ...row, configuration: JSON.parse(row.configuration_json) }));
+}
+
+export function setBackupScheduleDestination(scheduleId, destinationId, required = true) {
+  db.prepare(`
+    INSERT INTO backup_schedule_destinations (schedule_id, destination_id, required)
+    VALUES (?, ?, ?)
+    ON CONFLICT(schedule_id, destination_id) DO UPDATE SET required = excluded.required
+  `).run(scheduleId, destinationId, required ? 1 : 0);
+}
+
+export function getBackupScheduleDestinations(scheduleId) {
+  return db.prepare(`
+    SELECT d.*, sd.required FROM backup_schedule_destinations sd
+    JOIN backup_destinations d ON d.id = sd.destination_id
+    WHERE sd.schedule_id = ? AND d.enabled = 1 ORDER BY d.name
+  `).all(scheduleId).map((row) => ({ ...row, configuration: JSON.parse(row.configuration_json) }));
+}
+
+export function recordBackupDestinationRun(backupId, destinationId, status, objectPath = null, errorMessage = null) {
+  const result = db.prepare(`
+    INSERT INTO backup_run_destinations (backup_id, destination_id, status, object_path, error_message, completed_at)
+    VALUES (?, ?, ?, ?, ?, CASE WHEN ? IN ('completed', 'failed') THEN CURRENT_TIMESTAMP ELSE NULL END)
+  `).run(backupId, destinationId, status, objectPath, errorMessage, status);
+  return db.prepare('SELECT * FROM backup_run_destinations WHERE id = ?').get(result.lastInsertRowid);
+}
+
+export function getBackupRunDestinations(backupId) {
+  return db.prepare(`
+    SELECT rd.*, d.name AS destination_name, d.type AS destination_type
+    FROM backup_run_destinations rd JOIN backup_destinations d ON d.id = rd.destination_id
+    WHERE rd.backup_id = ? ORDER BY rd.id
+  `).all(backupId);
+}
+
+// ============================================================================
+// Replication Group, Target, Job & Health Helpers
+// ============================================================================
+
+export function createReplicationGroup(name, sourceProfileId, options = {}) {
+  const result = db.prepare(`
+    INSERT INTO replication_groups (name, source_profile_id, mode, conflict_policy, enabled, created_by_user_id)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(
+    name,
+    sourceProfileId,
+    options.mode || 'scheduled',
+    options.conflictPolicy || 'source_wins',
+    options.enabled === false ? 0 : 1,
+    options.createdByUserId || null
+  );
+  return getReplicationGroup(result.lastInsertRowid);
+}
+
+export function getReplicationGroup(groupId) {
+  return db.prepare('SELECT * FROM replication_groups WHERE id = ?').get(groupId);
+}
+
+export function getAllReplicationGroups() {
+  return db.prepare('SELECT * FROM replication_groups ORDER BY name').all();
+}
+
+export function addReplicationTarget(groupId, profileId, targetName, priority = 0) {
+  const result = db.prepare(`
+    INSERT INTO replication_targets (group_id, profile_id, target_name, priority)
+    VALUES (?, ?, ?, ?)
+  `).run(groupId, profileId, targetName, priority);
+  return getReplicationTarget(result.lastInsertRowid);
+}
+
+export function getReplicationTarget(targetId) {
+  return db.prepare('SELECT * FROM replication_targets WHERE id = ?').get(targetId);
+}
+
+export function getReplicationTargets(groupId) {
+  return db.prepare('SELECT * FROM replication_targets WHERE group_id = ? ORDER BY priority, target_name').all(groupId);
+}
+
+export function createReplicationJob(groupId, targetId, jobId, type = 'initial') {
+  const result = db.prepare(`
+    INSERT INTO replication_jobs (group_id, target_id, job_id, type, status)
+    VALUES (?, ?, ?, ?, 'pending')
+  `).run(groupId, targetId, jobId, type);
+  return db.prepare('SELECT * FROM replication_jobs WHERE id = ?').get(result.lastInsertRowid);
+}
+
+export function getReplicationJobByJobId(jobId) {
+  return db.prepare('SELECT * FROM replication_jobs WHERE job_id = ?').get(jobId);
+}
+
+export function updateReplicationJob(jobId, status, metrics = {}) {
+  db.prepare(`
+    UPDATE replication_jobs
+    SET status = ?, rows_synced = COALESCE(?, rows_synced), rows_failed = COALESCE(?, rows_failed),
+        error_message = COALESCE(?, error_message), log_text = COALESCE(?, log_text),
+        ended_at = CASE WHEN ? IN ('done', 'failed', 'cancelled', 'timedout') THEN CURRENT_TIMESTAMP ELSE ended_at END
+    WHERE job_id = ?
+  `).run(
+    status,
+    metrics.rowsSynced ?? null,
+    metrics.rowsFailed ?? null,
+    metrics.errorMessage ?? null,
+    metrics.logText ?? null,
+    status,
+    jobId
+  );
+  return getReplicationJobByJobId(jobId);
+}
+
+export function upsertReplicationCheckpoint(targetId, checkpoint = {}) {
+  db.prepare(`
+    INSERT INTO replication_checkpoints (target_id, source_position, source_timestamp, checksum)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(target_id) DO UPDATE SET
+      source_position = excluded.source_position,
+      source_timestamp = excluded.source_timestamp,
+      checksum = excluded.checksum,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(targetId, checkpoint.sourcePosition || null, checkpoint.sourceTimestamp || null, checkpoint.checksum || null);
+  return db.prepare('SELECT * FROM replication_checkpoints WHERE target_id = ?').get(targetId);
+}
+
+export function getReplicationCheckpoint(targetId) {
+  return db.prepare('SELECT * FROM replication_checkpoints WHERE target_id = ?').get(targetId) || null;
+}
+
+export function upsertReplicationHealth(targetId, health = {}) {
+  db.prepare(`
+    INSERT INTO replication_health (target_id, status, lag_seconds, last_error, last_checked_at)
+    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(target_id) DO UPDATE SET
+      status = excluded.status,
+      lag_seconds = excluded.lag_seconds,
+      last_error = excluded.last_error,
+      last_checked_at = CURRENT_TIMESTAMP,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(targetId, health.status || 'unknown', health.lagSeconds ?? null, health.lastError || null);
+  return db.prepare('SELECT * FROM replication_health WHERE target_id = ?').get(targetId);
+}
+
+export function getReplicationHealth(targetId) {
+  return db.prepare('SELECT * FROM replication_health WHERE target_id = ?').get(targetId) || null;
 }
 
 // ============================================================================

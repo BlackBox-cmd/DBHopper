@@ -20,6 +20,7 @@ import profilesRouter from './routes/profiles.js';
 import settingsRouter from './routes/settings.js';
 import adminRouter from './routes/admin.js';
 import syncRouter from './routes/sync.js';
+import replicationRouter from './routes/replication.js';
 import { startScheduler } from './services/scheduler.js';
 
 validateProductionConfig();
@@ -77,7 +78,7 @@ app.get('/health', (req, res) => {
 });
 
 app.use('/api', authRouter);
-app.use('/api', requireAuth, connectionsRouter, migrateRouter, profilesRouter, backupsRouter, settingsRouter, adminRouter, syncRouter);
+app.use('/api', requireAuth, connectionsRouter, migrateRouter, profilesRouter, backupsRouter, settingsRouter, adminRouter, syncRouter, replicationRouter);
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/assets', express.static(path.join(__dirname, 'assets')));
 

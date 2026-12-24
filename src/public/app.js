@@ -363,6 +363,36 @@ $('#save-migration-profile-btn').addEventListener('click', () => {
   $('#profile-message').className = 'status';
 });
 
+$('#replication-target-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(event.target));
+  const result = await api(`/replication/groups/${values.groupId}/targets`, {
+    method: 'POST',
+    body: JSON.stringify({ targetName: values.targetName, profileId: Number(values.profileId), priority: Number(values.priority) }),
+  });
+  const message = $('#replication-target-message');
+  message.textContent = result.ok ? 'Replica target added.' : result.error;
+  message.className = `status ${result.ok ? 'ok' : 'error'}`;
+  if (result.ok) { event.target.reset(); await loadManagementData(); }
+});
+
+$('#test-discord-alert-btn').addEventListener('click', async () => {
+  const message = $('#discord-alert-message');
+  message.textContent = 'Sending…';
+  const result = await api('/replication/alerts/test-discord', { method: 'POST', body: '{}' });
+  message.textContent = result.ok ? 'Discord alert sent.' : result.error;
+  message.className = `status ${result.ok ? 'ok' : 'error'}`;
+});
+
+$('#replication-group-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const result = await api('/replication/groups', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(event.target))) });
+  const message = $('#replication-group-message');
+  message.textContent = result.ok ? 'Replication group created.' : result.error;
+  message.className = `status ${result.ok ? 'ok' : 'error'}`;
+  if (result.ok) { event.target.reset(); await loadManagementData(); }
+});
+
 $('#schedule-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const result = await api('/backup-schedules', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(event.target))) });
@@ -373,12 +403,114 @@ $('#schedule-form').addEventListener('submit', async (event) => {
 });
 
 async function loadManagementData() {
-  const [profileData, scheduleData, runData, statsData] = await Promise.all([api('/profiles'), api('/backup-schedules'), api('/backup-runs'), api('/settings/stats')]);
-  if (profileData.ok) { profiles = profileData.profiles; renderProfiles(); }
+  const [profileData, scheduleData, runData, statsData, replicationData, opsData] = await Promise.all([api('/profiles'), api('/backup-schedules'), api('/backup-runs'), api('/settings/stats'), api('/replication/groups'), api('/replication/monitoring')]);
+  if (profileData.ok) { profiles = profileData.profiles; renderProfiles(); renderReplicationProfiles(); }
   if (scheduleData.ok) renderSchedules(scheduleData.schedules);
   if (runData.ok) renderRuns(runData.runs);
+  if (replicationData.ok) renderReplicationGroups(replicationData.groups);
+  if (opsData.ok) renderOperationalMonitoring(opsData);
+  else renderOperationalMonitoring(null);
   if (statsData.success) renderSettingsStats(statsData.stats);
   else renderSettingsStats(null);
+}
+
+function renderOperationalMonitoring(data) {
+  const replicaList = $('#replication-health-list');
+  const backupList = $('#backup-health-list');
+  const alertsList = $('#ops-alerts-list');
+  replicaList.replaceChildren();
+  backupList.replaceChildren();
+  alertsList.replaceChildren();
+  if (!data) {
+    replicaList.textContent = 'Monitoring data unavailable.';
+    backupList.textContent = 'Monitoring data unavailable.';
+    alertsList.textContent = 'Monitoring data unavailable.';
+    return;
+  }
+  const alerts = [];
+  if (!data.targets.length) replicaList.textContent = 'No replica targets configured.';
+  for (const target of data.targets) {
+    const status = target.healthStatus || 'unknown';
+    replicaList.append(card(`${target.groupName} / ${target.targetName} — ${status} — lag ${target.lagSeconds ?? 'unknown'}s — latest job ${target.latestJobStatus || 'none'}`));
+    if (status === 'failed' || status === 'degraded') alerts.push(`Replica ${target.targetName}: ${target.lastError || status}`);
+    if (target.enabled && !target.latestJobAt) alerts.push(`Replica ${target.targetName}: no replication job has run`);
+  }
+  if (!data.backupDestinations.length) backupList.textContent = 'No backup destinations configured.';
+  for (const destination of data.backupDestinations) {
+    backupList.append(card(`${destination.name} (${destination.type}) — ${destination.latestStatus || 'no runs'}${destination.lastError ? ` — ${destination.lastError}` : ''}`));
+    if (destination.enabled && destination.latestStatus === 'failed') alerts.push(`Backup destination ${destination.name}: ${destination.lastError || 'latest upload failed'}`);
+  }
+  for (const run of data.backupRuns) {
+    if (run.status === 'failed') alerts.push(`Backup run ${run.id} failed`);
+  }
+  if (!alerts.length) alertsList.textContent = 'No current operational alerts.';
+  else for (const alert of alerts) alertsList.append(card(alert));
+}
+
+function renderReplicationProfiles() {
+  const sourceSelect = $('#replication-source-profile');
+  const targetSelect = $('#replication-target-profile');
+  sourceSelect.replaceChildren();
+  targetSelect.replaceChildren();
+  for (const profile of profiles) {
+    const label = `${profile.name} — ${formatConnection(profile.source)}`;
+    sourceSelect.append(new Option(label, profile.id));
+    targetSelect.append(new Option(label, profile.id));
+  }
+  if (!profiles.length) {
+    sourceSelect.append(new Option('Create a profile first', ''));
+    targetSelect.append(new Option('Create a profile first', ''));
+  }
+}
+
+function renderReplicationGroups(groups) {
+  const list = $('#replication-groups-list');
+  list.replaceChildren();
+  if (!groups.length) return void (list.textContent = 'No replication groups yet.');
+  for (const group of groups) {
+    const item = card(`${group.name} — source profile ${group.source_profile_id} — ${group.mode}`);
+    item.append(action('Add target', () => {
+      const form = $('#replication-target-form');
+      form.hidden = false;
+      form.elements.groupId.value = group.id;
+      $('#replication-target-message').textContent = '';
+      $('#replication-target-profile').focus();
+    }));
+    if (!group.targets.length) item.append(action('Delete group', async () => {
+      if (confirm(`Delete ${group.name}?`)) { await api(`/replication/groups/${group.id}`, { method: 'DELETE' }); await loadManagementData(); }
+    }));
+    for (const target of group.targets) {
+      const detail = document.createElement('p');
+      const profile = profiles.find((entry) => entry.id === target.profile_id);
+      detail.textContent = `Replica: ${target.target_name} — ${profile ? formatConnection(profile.source) : 'profile unavailable'} — ${target.health?.status || 'unknown'}`;
+      const runButton = action('Run initial/full copy', async () => {
+        const result = await api(`/replication/groups/${group.id}/targets/${target.id}/preflight`, { method: 'POST', body: '{}' });
+        let confirmReplace = false;
+        if (!result.ok) {
+          if (!result.warning || !confirm(`${result.warning} Replace target contents?`)) {
+            alert(result.error || result.warning || 'Replica preflight failed.');
+            return;
+          }
+          confirmReplace = true;
+        }
+        const started = await api(`/replication/groups/${group.id}/targets/${target.id}/run`, {
+          method: 'POST',
+          body: JSON.stringify({ type: target.health?.status === 'healthy' ? 'full' : 'initial', confirmReplace }),
+        });
+        alert(started.ok ? `Replica run completed. Verification: ${started.verification?.targetTableCount ?? 'n/a'} tables.` : started.error);
+        await loadManagementData();
+      });
+      const removeButton = action('Remove target', async () => {
+        if (confirm(`Remove replica target ${target.target_name}?`)) {
+          const result = await api(`/replication/targets/${target.id}`, { method: 'DELETE' });
+          if (!result.ok) alert(result.error);
+          await loadManagementData();
+        }
+      });
+      item.append(detail, runButton, removeButton);
+    }
+    list.append(item);
+  }
 }
 
 function renderProfiles() {

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Replication and backup roadmap — Phase 1
+- Defined one-way source-to-target replication boundaries.
+- Defined replica groups, targets, jobs, checkpoints, and health concepts.
+- Separated live replicas from immutable recovery backups.
+- Documented the initial scheduled logical-replication approach and safety
+  requirements.
+
 #### Sync Feature — Continuous Database Synchronization
 - **Sync Schedules** — Create recurring sync jobs with cron expressions
   - Full sync (complete copy) and incremental sync (new/modified rows only)
