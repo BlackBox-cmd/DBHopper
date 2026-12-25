@@ -93,7 +93,6 @@ router.post('/sync/schedules', requireAuth, async (req, res, next) => {
     // Validate sync type
     if (!validateSyncType(syncType))
       return res.status(400).json({ error: `Invalid syncType: ${syncType}. Must be 'full' or 'incremental'.` });
-    }
 
     // Validate cron expression
     if (!validateCron(cronExpression)) {

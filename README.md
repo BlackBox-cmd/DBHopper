@@ -1,7 +1,6 @@
 # DBHopper
 
-[![npm version](https://img.shields.io/npm/v/dbhopper?label=npm)](https://www.npmjs.com/package/dbhopper)
-[![Docker pulls](https://img.shields.io/docker/pulls/blackbox-cmd/dbhopper)](https://hub.docker.com/r/blackbox-cmd/dbhopper)
+[![Docker Hub pulls](https://img.shields.io/docker/pulls/blackboxcmd/dbhopper)](https://hub.docker.com/r/blackboxcmd/dbhopper)
 [![GitHub Container Registry](https://img.shields.io/badge/ghcr.io-blackbox--cmd/dbhopper-blue)](https://github.com/BlackBox-cmd/dbhopper/pkgs/container/dbhopper)
 
 **Version:** `0.3.1`
@@ -16,13 +15,14 @@ DBHopper is a self-hosted MySQL tool for:
 
 ## Installation
 
-Choose one of the two supported installation methods:
+Choose one of these installation methods:
 
-- **npm** — install and run locally with Node.js (development or self-hosted).
+- **Source with npm** — install the project dependencies and run locally with
+  Node.js. DBHopper is not currently published as an npm package.
 - **Docker** — recommended deployment; includes the `mysql` and `mysqldump`
   clients required for migrations and backups.
 
-See **Local development** below for the npm setup, and **Docker quick start**
+See **Local development** below for the source setup, and **Docker quick start**
 below for the Docker setup.
 
 
@@ -68,7 +68,8 @@ Docker image:
      `DBHOPPER_PORT=8090` exposes the app at `http://localhost:8090` while the
      container still uses port 8080.
 
-3. Start the app (pulls the latest image from GitHub Container Registry):
+3. Start the app (pulls the latest image from GitHub Container Registry as
+   configured in `docker-compose.yml`):
 
    ```bash
    docker compose up -d
@@ -115,16 +116,22 @@ To build and test from source:
 ## Published Images
 
 DBHopper images are automatically built and published to GitHub Container
-Registry (ghcr.io) whenever code is pushed to the `master` branch.
+Registry (GHCR) and Docker Hub whenever code is pushed to the `master` branch.
 
-**Image:** `ghcr.io/BlackBox-cmd/dbhopper`
+**Images:**
+- GHCR: `ghcr.io/blackbox-cmd/dbhopper`
+- Docker Hub: `blackboxcmd/dbhopper`
 
 **Available tags:**
 - `latest` — the most recent build from the `master` branch
+- `master` — the most recent build from the `master` branch
 - `master-<commit-sha>` — specific commit builds for reproducibility
-- Version tags (e.g., `v0.2.0`) — when releases are tagged in git
 
 **Public access:** No authentication required to pull images.
+
+Docker Hub publishing uses the GitHub Actions repository secrets
+`DOCKERHUB_USERNAME` (`blackboxcmd`) and `DOCKERHUB_TOKEN`. Never put the token
+in the repository or README.
 
 ### Using a Specific Image Version
 
@@ -134,16 +141,16 @@ To pin a specific build (recommended for production):
 # docker-compose.yml
 services:
   dbhopper:
-    image: ghcr.io/BlackBox-cmd/dbhopper:master-abc1234def5678
+    image: blackboxcmd/dbhopper:master-abc1234def5678
     # ... rest of configuration
 ```
 
-Or specify the version inline:
+The checked-in Compose file defaults to GHCR. To pull directly from Docker Hub:
 
 ```bash
-docker pull ghcr.io/BlackBox-cmd/dbhopper:master-abc1234def5678
+docker pull blackboxcmd/dbhopper:master-abc1234def5678
 docker run -d --env-file .env -p 8080:8080 -v dbhopper-data:/data \
-  ghcr.io/BlackBox-cmd/dbhopper:master-abc1234def5678
+  blackboxcmd/dbhopper:master-abc1234def5678
 ```
 
 ### Continuous Deployment
@@ -154,9 +161,11 @@ Every push to `master` triggers an automated Docker build:
 2. GitHub Actions runs the `.github/workflows/docker-build.yml` workflow
 3. The Docker image is built and tagged with:
    - `latest`
-   - The commit SHA (for reproducibility)
-4. The image is pushed to GitHub Container Registry
-5. Within minutes, `docker compose up -d` will pull the new version
+   - `master`
+   - `master-<commit-sha>` (for reproducibility)
+4. The image is pushed to both GHCR and Docker Hub
+5. Within minutes, deployments pulling from either registry can use the new
+   version. The checked-in `docker-compose.yml` pulls from GHCR by default.
 
 This ensures your deployment always has access to the latest code without
 manual image management.
