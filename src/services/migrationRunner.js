@@ -3,19 +3,14 @@ import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 import { EventEmitter } from 'events';
-
-// Database functions - lazily imported to avoid circular dependencies
-let dbFunctions = null;
-function getDbFunctions() {
-  if (!dbFunctions) {
-    try {
-      dbFunctions = import('../lib/database.js');
-    } catch (err) {
-      return null;
-    }
-  }
-  return dbFunctions;
-}
+import {
+  completeMigration,
+  createDryRunRecord,
+  createMigrationLog,
+  createMigrationRecord,
+  updateDryRunResults,
+  updateMigrationStatus,
+} from '../lib/database.js';
 
 // In-memory job registry. Fine for a single-instance self-hosted app;
 // if the process restarts mid-migration the job is lost (acceptable for v1).
@@ -60,15 +55,8 @@ export function createJob(profileId = null, sourceHost = '', sourceDatabase = ''
   
   // Persist job to database if available
   try {
-    // Dynamic import to avoid circular dependency
-    import('../lib/database.js').then(({ createMigrationRecord, createDryRunRecord }) => {
-      createMigrationRecord(jobId, profileId, sourceHost, sourceDatabase, targetHost, targetDatabase);
-      if (isDryRun) {
-        createDryRunRecord(jobId, profileId);
-      }
-    }).catch(err => {
-      // Database not available - that's okay, job still works in memory
-    });
+    createMigrationRecord(jobId, profileId, sourceHost, sourceDatabase, targetHost, targetDatabase);
+    if (isDryRun) createDryRunRecord(jobId, profileId);
   } catch (err) {
     // Silent fail - database not initialized yet
   }
@@ -111,31 +99,21 @@ function log(job, line) {
   // Emit for real-time WebSocket clients
   job.emitter.emit('log', entry);
   
-  // Persist to database asynchronously (non-blocking)
-  (async () => {
-    try {
-      const db = await import('../lib/database.js');
-      db.createMigrationLog(job.id, sequenceNumber, logType, line);
-    } catch (err) {
-      // Silent fail - logs still available in memory
-      console.error(`Failed to persist log for job ${job.id}:`, err.message);
-    }
-  })();
+  try {
+    createMigrationLog(job.id, sequenceNumber, logType, line);
+  } catch (err) {
+    // Persistence is best-effort when the database is unavailable during shutdown.
+  }
 }
 
 function setStatus(job, status) {
   job.status = status;
   job.emitter.emit('status', status);
   
-  // Update status in database if available
   try {
-    import('../lib/database.js').then(({ updateMigrationStatus }) => {
-      updateMigrationStatus(job.id, status);
-    }).catch(err => {
-      // Silent fail
-    });
+    updateMigrationStatus(job.id, status);
   } catch (err) {
-    // Silent fail
+    // Database persistence is best-effort for in-memory jobs.
   }
 }
 
@@ -363,7 +341,6 @@ async function runDryRunInternal(job, source, target, timeoutMinutes) {
       // Persist results to database
       (async () => {
         try {
-          const db = await import('../lib/database.js');
           const { assessRiskLevel } = await import('./riskAssessment.js');
 
           // For dry-run, we'll use basic metrics
@@ -383,12 +360,12 @@ async function runDryRunInternal(job, source, target, timeoutMinutes) {
           };
 
           if (ok) {
-            db.updateDryRunResults(job.id, metrics);
+            updateDryRunResults(job.id, metrics);
             setStatus(job, 'dry_run_done');
             log(job, `Dry-run completed successfully. Size: ${(dumpedSize / (1024 * 1024)).toFixed(2)}MB, Time: ${(elapsedTime / 1000).toFixed(2)}s, Rows: ${rowCount}`);
           } else {
             metrics.riskLevel = 'critical';
-            db.updateDryRunResults(job.id, metrics);
+            updateDryRunResults(job.id, metrics);
             setStatus(job, 'dry_run_failed');
             log(job, `Dry-run failed: ${errorMessage}`);
           }
@@ -512,11 +489,7 @@ async function runMigrationInternal(job, source, target, timeoutMinutes) {
       
       // Persist final status and error message to database if available
       try {
-        import('../lib/database.js').then(({ completeMigration }) => {
-          completeMigration(job.id, finalStatus, null, errorMessage);
-        }).catch(err => {
-          // Silent fail
-        });
+        completeMigration(job.id, finalStatus, null, errorMessage);
       } catch (err) {
         // Silent fail
       }

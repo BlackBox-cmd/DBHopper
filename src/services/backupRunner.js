@@ -10,6 +10,7 @@ import { config } from '../lib/config.js';
 import { getConnectionProfile } from '../routes/profiles.js';
 
 const runningProfiles = new Set();
+const runningBackups = new Set();
 
 // Initialize backup encryption key if configured
 let backupEncryptionKey = null;
@@ -47,9 +48,12 @@ function loadBackupMetadata(outputPath) {
 
 export async function runBackup(profileId, scheduleId = null) {
   if (runningProfiles.has(profileId)) throw new Error('A backup for this profile is already running');
+  if (runningBackups.size >= config.maxConcurrentBackups) throw new Error('Maximum concurrent backups reached');
   const profile = getConnectionProfile(profileId);
   if (!profile) throw new Error('Profile not found');
   runningProfiles.add(profileId);
+  const backupToken = crypto.randomBytes(16).toString('hex');
+  runningBackups.add(backupToken);
   const db = getDatabase();
   const run = db.prepare('INSERT INTO backup_runs (schedule_id, profile_id, status) VALUES (?, ?, ?)').run(scheduleId, profileId, 'running');
   const runId = Number(run.lastInsertRowid);
@@ -57,10 +61,10 @@ export async function runBackup(profileId, scheduleId = null) {
   const appendLog = (line) => lines.push(line);
   const filename = `${safeName(profile.database)}-${timestamp()}.sql.gz`;
   const outputPath = path.join(config.backupDirectory, filename);
-  const optionPath = path.join(config.backupDirectory, `.mysql-${runId}-${Date.now()}.cnf`);
+  const optionPath = path.join(config.backupDirectory, `.mysql-${crypto.randomBytes(16).toString('hex')}.cnf`);
 
   try {
-    fs.writeFileSync(optionPath, mysqlOptions(profile), { mode: 0o600 });
+    fs.writeFileSync(optionPath, mysqlOptions(profile), { mode: 0o600, flag: 'wx' });
     const process = spawn('mysqldump', [
       `--defaults-extra-file=${optionPath}`, '--single-transaction', '--routines', '--triggers', '--events', '--skip-lock-tables', profile.database,
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -128,6 +132,7 @@ export async function runBackup(profileId, scheduleId = null) {
   } finally {
     fs.rmSync(optionPath, { force: true });
     runningProfiles.delete(profileId);
+    runningBackups.delete(backupToken);
   }
 }
 

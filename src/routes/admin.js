@@ -1,7 +1,9 @@
 import express from 'express';
 import { queryAuditLogs, getAuditSummary, exportAuditLogs } from '../services/auditLog.js';
+import { requireAuth, requireAdmin } from '../lib/auth.js';
 
 const router = express.Router();
+router.use(requireAuth, requireAdmin);
 
 /**
  * GET /api/audit-logs

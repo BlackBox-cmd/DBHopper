@@ -1,6 +1,6 @@
 import express from 'express';
 import { createJob, getJob, enqueueJob, cancelMigration, checkResources } from '../services/migrationRunner.js';
-import { getConnectionProfile } from './profiles.js';
+import { getConnectionProfile, canAccessProfile } from './profiles.js';
 import { verifyMigration } from '../lib/verify.js';
 import { getMigrationHistory } from '../lib/database.js';
 import { getPreflightInfo, detectConflicts } from '../services/preflight.js';
@@ -40,6 +40,7 @@ router.post('/migrate/:profileId/preflight', async (req, res) => {
   if (!Number.isInteger(profileId) || profileId < 1) {
     return res.status(400).json({ ok: false, error: 'A valid profile ID is required.' });
   }
+  if (!canAccessProfile(req.session.user, profileId)) return res.status(404).json({ ok: false, error: 'Profile not found.' });
 
   const source = getConnectionProfile(profileId, 'source');
   const target = getConnectionProfile(profileId, 'target');
@@ -131,6 +132,7 @@ router.post('/migrate/:profileId/schema-compare', async (req, res) => {
   if (!Number.isInteger(profileId) || profileId < 1) {
     return res.status(400).json({ ok: false, error: 'A valid profile ID is required.' });
   }
+  if (!canAccessProfile(req.session.user, profileId)) return res.status(404).json({ ok: false, error: 'Profile not found.' });
 
   const source = getConnectionProfile(profileId, 'source');
   const target = getConnectionProfile(profileId, 'target');
@@ -171,9 +173,11 @@ router.post('/migrate/:profileId/schema-compare', async (req, res) => {
 router.post('/migrate', async (req, res) => {
   let { source, target } = req.body || {};
   const profileId = Number(req.body?.profileId);
+  if (req.body?.profileId === undefined && !req.session.user) return res.status(401).json({ ok: false, error: 'Authentication required.' });
 
   if (req.body?.profileId !== undefined) {
     if (!Number.isInteger(profileId) || profileId < 1) return res.status(400).json({ ok: false, error: 'A valid profile is required.' });
+    if (!canAccessProfile(req.session.user, profileId)) return res.status(404).json({ ok: false, error: 'Profile not found.' });
     source = getConnectionProfile(profileId, 'source');
     target = getConnectionProfile(profileId, 'target');
     if (!source || !target) return res.status(400).json({ ok: false, error: 'The selected profile must contain both source and target connections.' });
@@ -468,6 +472,7 @@ router.post('/migrate/:profileId/dry-run', async (req, res) => {
   if (!Number.isInteger(profileId) || profileId < 1) {
     return res.status(400).json({ ok: false, error: 'A valid profile ID is required.' });
   }
+  if (!canAccessProfile(req.session.user, profileId)) return res.status(404).json({ ok: false, error: 'Profile not found.' });
 
   const source = getConnectionProfile(profileId, 'source');
   const target = getConnectionProfile(profileId, 'target');

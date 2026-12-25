@@ -9,9 +9,17 @@ describe('Settings Stats', () => {
   });
 
   beforeEach(() => {
-    // Clear backup_runs and migrations for each test
+    // Clear dependent rows before profiles because foreign keys are enabled.
+    db.prepare('DELETE FROM backup_run_destinations').run();
+    db.prepare('DELETE FROM backup_schedule_destinations').run();
     db.prepare('DELETE FROM backup_runs').run();
+    db.prepare('DELETE FROM restore_runs').run();
+    db.prepare('DELETE FROM backup_schedules').run();
     db.prepare('DELETE FROM migrations').run();
+    db.prepare('DELETE FROM sync_jobs').run();
+    db.prepare('DELETE FROM sync_schedules').run();
+    db.prepare('DELETE FROM replication_targets').run();
+    db.prepare('DELETE FROM replication_groups').run();
     db.prepare('DELETE FROM connection_profiles').run();
   });
 

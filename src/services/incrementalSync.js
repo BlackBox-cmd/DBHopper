@@ -10,6 +10,7 @@
  */
 
 import { getDatabase } from '../lib/database.js';
+import { quoteIdentifier } from '../lib/mysql.js';
 
 /**
  * Detect timestamp column name in Source table.
@@ -45,13 +46,13 @@ export async function detectTimestampColumn(sourceConn, database, table) {
  * Returns rows with updated_at > last_synced_timestamp for incremental sync.
  * 
  * @param {object} sourceConn - mysql2/promise connection to Source database
- * @param {object} profile - Connection profile with { source_database_name, ... }
+ * @param {object} profile - Source connection profile with a `database` field
  * @param {string} lastSyncTime - ISO timestamp of last sync (e.g., '2026-08-23T04:30:00Z')
  * @param {Array<string>} tables - List of table names to sync (or empty for all)
  * @returns {Promise<Map>} Map of { tableName: [deltaRows] }
  */
 export async function queryDeltaRows(sourceConn, profile, lastSyncTime, tables = []) {
-  const database = profile.source_database_name || profile.database_name;
+  const database = profile.database;
   const deltaMap = new Map();
 
   try {
@@ -77,10 +78,10 @@ export async function queryDeltaRows(sourceConn, profile, lastSyncTime, tables =
 
         // Query rows modified since lastSyncTime
         const [deltaRows] = await sourceConn.execute(`
-          SELECT * FROM ??.??
-          WHERE ?? > ?
-          ORDER BY ?? ASC
-        `, [database, table, timestampCol, lastSyncTime, timestampCol]);
+          SELECT * FROM ${quoteIdentifier(database)}.${quoteIdentifier(table)}
+          WHERE ${quoteIdentifier(timestampCol)} > ?
+          ORDER BY ${quoteIdentifier(timestampCol)} ASC
+        `, [lastSyncTime]);
 
         if (deltaRows.length > 0) {
           deltaMap.set(table, deltaRows);
@@ -88,7 +89,7 @@ export async function queryDeltaRows(sourceConn, profile, lastSyncTime, tables =
         }
       } catch (tableError) {
         console.error(`Error querying delta for ${database}.${table}:`, tableError.message);
-        // Continue with next table
+        throw tableError;
       }
     }
 
@@ -110,7 +111,7 @@ export async function queryDeltaRows(sourceConn, profile, lastSyncTime, tables =
  * @returns {Promise<object>} Stats { rowsSynced, rowsSkipped, rowsFailed }
  */
 export async function applyDeltaSync(targetConn, profile, deltaMap, jobId) {
-  const database = profile.target_database_name || profile.database_name;
+  const database = profile.database;
   const stats = { rowsSynced: 0, rowsSkipped: 0, rowsFailed: 0 };
 
   try {
@@ -133,35 +134,42 @@ export async function applyDeltaSync(targetConn, profile, deltaMap, jobId) {
 
         const pkColumns = pkCols.map(col => col.COLUMN_NAME);
 
+        await targetConn.beginTransaction();
+        let tableFailed = false;
+        let tableRowsSynced = 0;
+
         // Batch insert/update rows (source wins on conflict)
         for (const row of deltaRows) {
           try {
             const columns = Object.keys(row);
             const values = columns.map(() => '?');
-            const updateSet = columns.map(col => `?? = VALUES(??)`);
+            const updateSet = columns.map(col => `${quoteIdentifier(col)} = VALUES(${quoteIdentifier(col)})`);
 
             const query = `
-              INSERT INTO ??.?? (${columns.map(() => '??').join(', ')})
+              INSERT INTO ${quoteIdentifier(database)}.${quoteIdentifier(table)} (${columns.map(quoteIdentifier).join(', ')})
               VALUES (${values.join(', ')})
               ON DUPLICATE KEY UPDATE ${updateSet.join(', ')}
             `;
 
-            const params = [
-              database,
-              table,
-              ...columns,
-              ...Object.values(row),
-              ...columns.flatMap(col => [col, col])
-            ];
+            const params = Object.values(row);
 
             await targetConn.execute(query, params);
             stats.rowsSynced++;
+            tableRowsSynced++;
           } catch (rowError) {
             console.error(`Error syncing row in ${database}.${table}:`, rowError.message);
             stats.rowsFailed++;
+            tableFailed = true;
+            break;
           }
         }
 
+        if (tableFailed) {
+          await targetConn.rollback();
+          stats.rowsSynced -= tableRowsSynced;
+          throw new Error(`Failed to apply table ${database}.${table}`);
+        }
+        await targetConn.commit();
         console.log(`Applied ${deltaRows.length} rows to ${database}.${table}`);
       } catch (tableError) {
         console.error(`Error applying delta to ${database}.${table}:`, tableError.message);
@@ -230,7 +238,7 @@ export function getLastSyncTimestamp(scheduleId) {
  * @returns {Promise<Map>} Map of { tableName: [deltaRows] }
  */
 export async function queryDeltaRowsFallback(sourceConn, profile, lastRowId = null, tables = []) {
-  const database = profile.source_database_name || profile.database_name;
+  const database = profile.database;
   const deltaMap = new Map();
 
   try {
@@ -263,13 +271,9 @@ export async function queryDeltaRowsFallback(sourceConn, profile, lastRowId = nu
         const pkType = pkCols[0].DATA_TYPE;
 
         // Query rows with ID > lastRowId
-        const query = `SELECT * FROM ??.?? WHERE ?? > ? ORDER BY ?? ASC LIMIT 1000`;
+        const query = `SELECT * FROM ${quoteIdentifier(database)}.${quoteIdentifier(table)} WHERE ${quoteIdentifier(pkCol)} > ? ORDER BY ${quoteIdentifier(pkCol)} ASC LIMIT 1000`;
         const [deltaRows] = await sourceConn.execute(query, [
-          database,
-          table,
-          pkCol,
-          lastRowId || (pkType.includes('INT') ? 0 : ''),
-          pkCol
+          lastRowId || (pkType.includes('INT') ? 0 : '')
         ]);
 
         if (deltaRows.length > 0) {
@@ -278,6 +282,7 @@ export async function queryDeltaRowsFallback(sourceConn, profile, lastRowId = nu
         }
       } catch (tableError) {
         console.error(`Error in fallback delta query for ${database}.${table}:`, tableError.message);
+        throw tableError;
       }
     }
 

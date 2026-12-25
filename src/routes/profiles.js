@@ -13,8 +13,18 @@ const selectProfiles = `SELECT id, name,
   created_at AS createdAt, updated_at AS updatedAt
   FROM connection_profiles`;
 
-router.get('/profiles', (_req, res) => {
-  const profiles = getDatabase().prepare(`${selectProfiles} ORDER BY name`).all().map(toProfileResponse);
+export function canAccessProfile(user, profileId) {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  const profile = getDatabase().prepare('SELECT created_by_user_id FROM connection_profiles WHERE id = ?').get(profileId);
+  return Boolean(profile && profile.created_by_user_id === user.id);
+}
+
+router.get('/profiles', (req, res) => {
+  const query = req.session.user.role === 'admin'
+    ? `${selectProfiles} ORDER BY name`
+    : `${selectProfiles} WHERE created_by_user_id = ? ORDER BY name`;
+  const profiles = getDatabase().prepare(query).all(...(req.session.user.role === 'admin' ? [] : [req.session.user.id])).map(toProfileResponse);
   res.json({ ok: true, profiles });
 });
 
@@ -24,11 +34,11 @@ router.post('/profiles', (req, res) => {
   try {
     const result = getDatabase().prepare(`INSERT INTO connection_profiles (
       name, host, port, username, database_name, ssl, encrypted_password,
-      target_host, target_port, target_username, target_database_name, target_ssl, target_encrypted_password
+      target_host, target_port, target_username, target_database_name, target_ssl, target_encrypted_password, created_by_user_id
     ) VALUES (
       @name, @sourceHost, @sourcePort, @sourceUsername, @sourceDatabase, @sourceSsl, @sourceEncryptedPassword,
-      @targetHost, @targetPort, @targetUsername, @targetDatabase, @targetSsl, @targetEncryptedPassword
-    )`).run(profile);
+      @targetHost, @targetPort, @targetUsername, @targetDatabase, @targetSsl, @targetEncryptedPassword, @ownerId
+    )`).run({ ...profile, ownerId: req.session.user.id });
     const saved = getDatabase().prepare(`${selectProfiles} WHERE id = ?`).get(result.lastInsertRowid);
     setAuditContext(req, 'profile_created', 'profile', result.lastInsertRowid.toString(), 'Profile created', {
       name: profile.name,
@@ -42,7 +52,7 @@ router.post('/profiles', (req, res) => {
 router.patch('/profiles/:id', (req, res) => {
   const id = Number(req.params.id);
   const current = getDatabase().prepare('SELECT * FROM connection_profiles WHERE id = ?').get(id);
-  if (!current) return res.status(404).json({ ok: false, error: 'Profile not found' });
+  if (!current || !canAccessProfile(req.session.user, id)) return res.status(404).json({ ok: false, error: 'Profile not found' });
   const profile = sanitizeProfile({
     name: req.body?.name ?? current.name,
     source: mergeConnection(req.body?.source, current, 'source'),
@@ -68,6 +78,7 @@ router.patch('/profiles/:id', (req, res) => {
 
 router.delete('/profiles/:id', (req, res) => {
   const id = Number(req.params.id);
+  if (!canAccessProfile(req.session.user, id)) return res.status(404).json({ ok: false, error: 'Profile not found' });
   const result = getDatabase().prepare('DELETE FROM connection_profiles WHERE id = ?').run(id);
   if (!result.changes) return res.status(404).json({ ok: false, error: 'Profile not found' });
   setAuditContext(req, 'profile_deleted', 'profile', id.toString(), 'Profile deleted', {});
@@ -78,6 +89,7 @@ router.post('/profiles/:id/test', async (req, res) => {
   const id = Number(req.params.id);
   const role = req.body?.role || 'source';
   if (role !== 'source' && role !== 'target') return res.status(400).json({ ok: false, error: 'Connection role must be source or target' });
+  if (!canAccessProfile(req.session.user, id)) return res.status(404).json({ ok: false, error: 'Profile not found' });
   const connection = getConnectionProfile(id, role);
   if (!connection) return res.status(404).json({ ok: false, error: 'Profile or connection role not found' });
   const result = await testConnection(connection);
@@ -88,9 +100,10 @@ router.post('/profiles/:id/test', async (req, res) => {
   res.json(result);
 });
 
-export function getConnectionProfile(id, role = 'source') {
+export function getConnectionProfile(id, role = 'source', user = null) {
   if (role !== 'source' && role !== 'target') return null;
   const row = getDatabase().prepare('SELECT * FROM connection_profiles WHERE id = ?').get(id);
+  if (user && (!row || (user.role !== 'admin' && row.created_by_user_id !== user.id))) return null;
   if (!row) return null;
   return role === 'target' ? getTargetConnection(row) : getSourceConnection(row);
 }

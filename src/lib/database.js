@@ -617,6 +617,7 @@ export function createDryRunRecord(jobId, profileId) {
   const stmt = db.prepare(`
     INSERT INTO dry_run_results (job_id, profile_id, risk_level)
     VALUES (?, ?, 'low')
+    ON CONFLICT(job_id) DO UPDATE SET risk_level = excluded.risk_level, updated_at = CURRENT_TIMESTAMP
   `);
   stmt.run(jobId, profileId || null);
 }

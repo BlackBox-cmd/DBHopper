@@ -402,7 +402,24 @@ function validateImportedSchedule(schedule, profileNames) {
 function replaceSettings(imported) {
   const db = getDatabase();
   db.transaction(() => {
-    db.exec('DELETE FROM backup_runs; DELETE FROM backup_schedules; DELETE FROM connection_profiles; DELETE FROM users;');
+    db.exec(`
+      DELETE FROM backup_run_destinations;
+      DELETE FROM restore_runs;
+      DELETE FROM backup_downloads;
+      DELETE FROM backup_runs;
+      DELETE FROM backup_schedule_destinations;
+      DELETE FROM backup_schedules;
+      DELETE FROM replication_checkpoints;
+      DELETE FROM replication_health;
+      DELETE FROM replication_jobs;
+      DELETE FROM replication_targets;
+      DELETE FROM replication_groups;
+      DELETE FROM sync_log;
+      DELETE FROM sync_jobs;
+      DELETE FROM sync_schedules;
+      DELETE FROM connection_profiles;
+      DELETE FROM users;
+    `);
     const insertUser = db.prepare('INSERT INTO users (username, password_hash, role, disabled) VALUES (?, ?, ?, ?)');
     for (const user of imported.users) insertUser.run(user.username, user.passwordHash, user.role, user.disabled ? 1 : 0);
 

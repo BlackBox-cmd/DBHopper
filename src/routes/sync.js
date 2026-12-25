@@ -15,10 +15,11 @@
  */
 
 import express from 'express';
+import mysql from 'mysql2/promise';
 import cron from 'node-cron';
 import { getDatabase, createSyncSchedule, getSyncSchedule, updateSyncSchedule, deleteSyncSchedule, getAllSyncSchedules, createSyncJob, updateSyncJobStatus, getSyncJobByJobId, getSyncJobHistory } from '../lib/database.js';
 import { testConnection } from '../lib/mysql.js';
-import { getConnectionProfile } from './profiles.js';
+import { getConnectionProfile, canAccessProfile } from './profiles.js';
 import { detectIncrementalSyncCapability } from '../services/incrementalSync.js';
 import { detectAllConflicts } from '../services/syncConflictDetector.js';
 import { registerSyncCron, deregisterSyncCron, updateSyncCron } from '../services/scheduler.js';
@@ -40,7 +41,7 @@ async function loadSyncSchedule(req, res, next) {
   const db = getDatabase();
   
   const schedule = getSyncSchedule(id);
-  if (!schedule) {
+  if (!schedule || !canAccessProfile(req.session.user, schedule.profile_id)) {
     return res.status(404).json({ error: 'Sync schedule not found' });
   }
   
@@ -76,7 +77,7 @@ function validateConflictStrategy(strategy) {
 router.post('/sync/schedules', requireAuth, async (req, res, next) => {
   try {
     const { profileId, syncName, syncType, cronExpression, conflictStrategy = 'source_wins' } = req.body;
-    const userId = req.session.userId;
+    const userId = req.session.user.id;
     const db = getDatabase();
 
     // Validate required fields
@@ -84,8 +85,13 @@ router.post('/sync/schedules', requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: 'Missing required fields: profileId, syncName, syncType, cronExpression' });
     }
 
+    // Full sync is not implemented yet and must never be reported as successful.
+    if (syncType === 'full') {
+      return res.status(400).json({ error: 'Full sync is not implemented; use incremental sync after an initial data load' });
+    }
+
     // Validate sync type
-    if (!validateSyncType(syncType)) {
+    if (!validateSyncType(syncType))
       return res.status(400).json({ error: `Invalid syncType: ${syncType}. Must be 'full' or 'incremental'.` });
     }
 
@@ -100,17 +106,15 @@ router.post('/sync/schedules', requireAuth, async (req, res, next) => {
     }
 
     // Validate profile exists
-    const profile = getConnectionProfile(profileId);
+    const profile = getConnectionProfile(profileId, 'source', req.session.user);
     if (!profile) {
       return res.status(404).json({ error: `Profile ${profileId} not found` });
     }
 
     // Pre-flight: Test connections
     try {
-      const sourceConn = await testConnection(profile, 'source');
-      const targetConn = await testConnection(profile, 'target');
-      sourceConn.end();
-      targetConn.end();
+      await testConnection(profile, 'source');
+      await testConnection(profile, 'target');
     } catch (error) {
       return res.status(400).json({ error: `Connection test failed: ${error.message}` });
     }
@@ -118,9 +122,9 @@ router.post('/sync/schedules', requireAuth, async (req, res, next) => {
     // For incremental sync, check capability
     if (syncType === 'incremental') {
       try {
-        const sourceConn = await testConnection(profile, 'source');
+        const sourceConn = await mysql.createConnection({ ...profile, connectTimeout: 8000 });
         const capability = await detectIncrementalSyncCapability(sourceConn, profile);
-        sourceConn.end();
+        await sourceConn.end();
         
         if (!capability.supported) {
           return res.status(400).json({ 
@@ -164,7 +168,13 @@ router.get('/sync/schedules', requireAuth, async (req, res, next) => {
     let query = 'SELECT * FROM sync_schedules WHERE 1=1';
     const params = [];
 
+    if (req.session.user.role !== 'admin') {
+      query += ' AND profile_id IN (SELECT id FROM connection_profiles WHERE created_by_user_id = ?)';
+      params.push(req.session.user.id);
+    }
+
     if (profileId) {
+      if (!canAccessProfile(req.session.user, profileId)) return res.status(404).json({ error: 'Profile not found' });
       query += ' AND profile_id = ?';
       params.push(profileId);
     }
@@ -230,7 +240,7 @@ router.put('/sync/schedules/:id', requireAuth, loadSyncSchedule, async (req, res
   try {
     const { id } = req.params;
     const { syncName, syncType, cronExpression, enabled, conflictStrategy } = req.body;
-    const userId = req.session.userId;
+    const userId = req.session.user.id;
     const schedule = req.schedule;
 
     // Validate if provided
@@ -283,7 +293,7 @@ router.put('/sync/schedules/:id', requireAuth, loadSyncSchedule, async (req, res
 router.delete('/sync/schedules/:id', requireAuth, loadSyncSchedule, async (req, res, next) => {
   try {
     const { id } = req.params;
-    const userId = req.session.userId;
+    const userId = req.session.user.id;
     const schedule = req.schedule;
 
     // Deregister cron
@@ -308,7 +318,7 @@ router.delete('/sync/schedules/:id', requireAuth, loadSyncSchedule, async (req, 
 router.post('/sync/schedules/:id/run-now', requireAuth, loadSyncSchedule, async (req, res, next) => {
   try {
     const { id } = req.params;
-    const userId = req.session.userId;
+    const userId = req.session.user.id;
 
     // Create and enqueue sync job
     const job = await runSync(id);
@@ -333,12 +343,16 @@ router.post('/sync/schedules/:id/run-now', requireAuth, loadSyncSchedule, async 
 router.post('/sync/jobs/:jobId/cancel', requireAuth, async (req, res, next) => {
   try {
     const { jobId } = req.params;
-    const userId = req.session.userId;
+    const userId = req.session.user.id;
     const db = getDatabase();
 
     // Verify job exists
     const job = getSyncJobByJobId(jobId);
     if (!job) {
+      return res.status(404).json({ error: 'Sync job not found' });
+    }
+    const schedule = getSyncSchedule(job.schedule_id);
+    if (!schedule || !canAccessProfile(req.session.user, schedule.profile_id)) {
       return res.status(404).json({ error: 'Sync job not found' });
     }
 
@@ -369,6 +383,10 @@ router.get('/sync/jobs/:jobId/logs', requireAuth, async (req, res, next) => {
     if (!job) {
       return res.status(404).json({ error: 'Sync job not found' });
     }
+    const schedule = getSyncSchedule(job.schedule_id);
+    if (!schedule || !canAccessProfile(req.session.user, schedule.profile_id)) {
+      return res.status(404).json({ error: 'Sync job not found' });
+    }
 
     // For now, return job status and summary (full log streaming via WebSocket in Phase 3)
     res.json({
@@ -396,7 +414,13 @@ router.get('/sync/schedules/:id/history', requireAuth, loadSyncSchedule, async (
     const { id } = req.params;
     const { limit = 50, offset = 0 } = req.query;
 
-    const history = getSyncJobHistory(id, parseInt(limit), parseInt(offset));
+    const parsedLimit = Number(limit);
+    const parsedOffset = Number(offset);
+    if (!/^\d+$/.test(String(limit)) || !/^\d+$/.test(String(offset)) || !Number.isSafeInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100 || !Number.isSafeInteger(parsedOffset) || parsedOffset < 0) {
+      return res.status(400).json({ error: 'limit must be an integer from 1 to 100 and offset must be a non-negative integer' });
+    }
+
+    const history = getSyncJobHistory(id, parsedLimit, parsedOffset);
 
     res.json({
       scheduleId: id,
@@ -422,9 +446,10 @@ router.post('/sync/preflight', requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: 'profileId required' });
     }
 
+    if (!canAccessProfile(req.session.user, profileId)) return res.status(404).json({ error: 'Profile not found' });
     // Get both source and target connections
-    const sourceConn = getConnectionProfile(profileId, 'source');
-    const targetConn = getConnectionProfile(profileId, 'target');
+    const sourceConn = getConnectionProfile(profileId, 'source', req.session.user);
+    const targetConn = getConnectionProfile(profileId, 'target', req.session.user);
     
     if (!sourceConn || !targetConn) {
       return res.status(404).json({ error: `Profile ${profileId} not found or missing target connection` });

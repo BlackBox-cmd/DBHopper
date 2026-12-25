@@ -7,3 +7,7 @@ test/
 package-lock.json
 .flowbaby/
 .github/
+/data/dbhopper.sqlite
+/data/dbhopper.sqlite-wal
+/data/dbhopper.sqlite-shm
+/data/backups/

@@ -5,7 +5,7 @@
  */
 
 import { getDatabase } from '../lib/database.js';
-import { testConnection } from '../lib/mysql.js';
+import mysql from 'mysql2/promise';
 import { getConnectionProfile } from '../routes/profiles.js';
 import {
   queryDeltaRows,
@@ -92,7 +92,7 @@ async function processNextSyncJob() {
   try {
     currentSyncJob.status = 'running';
     await runSyncInternal(currentSyncJob);
-    currentSyncJob.status = 'done';
+    if (currentSyncJob.status !== 'failed') currentSyncJob.status = 'done';
   } catch (error) {
     console.error(`Sync job ${currentSyncJob.jobId} failed:`, error.message);
     currentSyncJob.status = 'failed';
@@ -115,25 +115,25 @@ async function processNextSyncJob() {
 async function runSyncInternal(job) {
   const db = getDatabase();
   const schedule = db.prepare('SELECT * FROM sync_schedules WHERE id = ?').get(job.scheduleId);
-  const profile = getConnectionProfile(schedule.profile_id);
+  const sourceProfile = getConnectionProfile(schedule.profile_id, 'source');
+  const targetProfile = getConnectionProfile(schedule.profile_id, 'target');
 
-  if (!profile) {
-    throw new Error(`Profile ${schedule.profile_id} not found`);
+  if (!sourceProfile || !targetProfile) {
+    throw new Error(`Profile ${schedule.profile_id} not found or missing target connection`);
   }
 
-  // Test connections
-  const sourceConn = await testConnection(profile, 'source');
-  const targetConn = await testConnection(profile, 'target');
+  const sourceConn = await mysql.createConnection({ ...sourceProfile, connectTimeout: 8000 });
+  const targetConn = await mysql.createConnection({ ...targetProfile, connectTimeout: 8000 });
 
   try {
     console.log(`Starting ${schedule.sync_type} sync for schedule ${schedule.id} (profile=${schedule.profile_id})`);
 
     if (schedule.sync_type === 'full') {
       // Full sync: use mysqldump → mysql pipeline (reuse migration logic)
-      await runFullSync(job, schedule, profile, sourceConn, targetConn);
+      await runFullSync(job, schedule, { source: sourceProfile, target: targetProfile }, sourceConn, targetConn);
     } else if (schedule.sync_type === 'incremental') {
       // Incremental sync: query delta rows, apply to target
-      await runIncrementalSync(job, schedule, profile, sourceConn, targetConn);
+      await runIncrementalSync(job, schedule, { source: sourceProfile, target: targetProfile }, sourceConn, targetConn);
     }
 
     console.log(`Sync job ${job.jobId} completed: ${job.rowsSynced} rows synced, ${job.rowsFailed} failed, ${job.rowsSkipped} skipped`);
@@ -154,15 +154,8 @@ async function runSyncInternal(job) {
  * @param {object} sourceConn - Source connection
  * @param {object} targetConn - Target connection
  */
-async function runFullSync(job, schedule, profile, sourceConn, targetConn) {
-  // TODO: Integrate with migration runner for full sync
-  // For now, stub implementation
-  console.log(`Full sync not yet implemented; schedule=${schedule.id}`);
-  job.rowsSynced = 0;
-  
-  // Update sync cursor
-  const now = new Date().toISOString();
-  updateSyncCursor(schedule.id, now, 'full');
+async function runFullSync() {
+  throw new Error('Full sync is not implemented; no data was copied');
 }
 
 /**
@@ -175,8 +168,8 @@ async function runFullSync(job, schedule, profile, sourceConn, targetConn) {
  * @param {object} targetConn - Target connection
  */
 async function runIncrementalSync(job, schedule, profile, sourceConn, targetConn) {
-  const sourceDb = profile.source_database_name || profile.database_name;
-  const targetDb = profile.target_database_name || profile.database_name;
+  const sourceDb = profile.source.database;
+  const targetDb = profile.target.database;
 
   // Get last sync timestamp
   const lastSyncTime = getLastSyncTimestamp(schedule.id);
@@ -191,7 +184,7 @@ async function runIncrementalSync(job, schedule, profile, sourceConn, targetConn
   try {
     // Query delta rows from source
     console.log(`Querying delta rows from ${sourceDb} since ${lastSyncTime}`);
-    const deltaMap = await queryDeltaRows(sourceConn, profile, lastSyncTime, []);
+    const deltaMap = await queryDeltaRows(sourceConn, profile.source, lastSyncTime, []);
 
     if (deltaMap.size === 0) {
       console.log(`No delta rows found for schedule ${schedule.id}`);
@@ -201,11 +194,16 @@ async function runIncrementalSync(job, schedule, profile, sourceConn, targetConn
 
     // Apply delta to target
     console.log(`Applying ${deltaMap.size} table(s) to ${targetDb}`);
-    const stats = await applyDeltaSync(targetConn, profile, deltaMap, job.jobId);
+    const stats = await applyDeltaSync(targetConn, profile.target, deltaMap, job.jobId);
 
     job.rowsSynced = stats.rowsSynced;
     job.rowsFailed = stats.rowsFailed;
     job.rowsSkipped = stats.rowsSkipped;
+    if (stats.rowsFailed > 0) {
+      job.status = 'failed';
+      job.error = `${stats.rowsFailed} row(s) failed to sync`;
+      return;
+    }
 
     // Update sync cursor for next run
     const now = new Date().toISOString();

@@ -26,6 +26,7 @@ describe('Audit Logging', () => {
     }
     initializeDatabase();
     db = getDatabase();
+    db.prepare("INSERT OR IGNORE INTO users (id, username, password_hash, role) VALUES (1, 'audit-user-1', 'test', 'admin'), (2, 'audit-user-2', 'test', 'operator')").run();
   });
 
   afterAll(() => {
