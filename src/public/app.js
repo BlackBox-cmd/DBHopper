@@ -68,6 +68,7 @@ function showApp() {
   const roleBadge = $('#current-role');
   if (currentUser) {
     roleBadge.textContent = `Role: ${currentUser.role}`;
+    roleBadge.className = `role-badge ${currentUser.role}`;
     if (currentUser.role === 'admin') $('#admin-settings').hidden = false;
   }
   loadManagementData();
@@ -455,7 +456,7 @@ $('#schedule-form').addEventListener('submit', async (event) => {
 });
 
 async function loadManagementData() {
-  const [profileData, scheduleData, runData, statsData, replicationData, opsData] = await Promise.all([api('/profiles'), api('/backup-schedules'), api('/backup-runs'), api('/settings/stats'), api('/replication/groups'), api('/replication/monitoring')]);
+  const [profileData, scheduleData, runData, statsData, replicationData, opsData, overviewData] = await Promise.all([api('/profiles'), api('/backup-schedules'), api('/backup-runs'), api('/settings/stats'), api('/replication/groups'), api('/replication/monitoring'), api('/settings/overview')]);
   if (profileData.ok) { profiles = profileData.profiles; renderProfiles(); renderReplicationProfiles(); }
   if (scheduleData.ok) renderSchedules(scheduleData.schedules);
   if (runData.ok) renderRuns(runData.runs);
@@ -464,6 +465,8 @@ async function loadManagementData() {
   else renderOperationalMonitoring(null);
   if (statsData.success) renderSettingsStats(statsData.stats);
   else renderSettingsStats(null);
+  if (overviewData.ok) renderSettingsOverview(overviewData);
+  else renderSettingsOverview(null);
 }
 
 function renderOperationalMonitoring(data) {
@@ -655,41 +658,192 @@ function formatBytes(bytes) {
   return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
 }
 
-function renderSettingsStats(stats) {
-  const container = $('#settings-stats');
-  container.replaceChildren();
-  
-  if (!stats) {
-    const p = document.createElement('p');
-    p.className = 'hint';
-    p.textContent = 'Stats unavailable';
-    container.appendChild(p);
+// Stats cards are now rendered by renderSettingsOverview (settings overview endpoint).
+// Kept as a no-op shim so existing call sites remain valid.
+function renderSettingsStats() {}
+
+function showToast(message, type = 'info') {
+  const container = $('#toast-container');
+  const toast = document.createElement('div');
+  toast.className = `toast ${type}`;
+  const icons = { success: '✓', error: '✕', warning: '!', info: 'i' };
+  toast.innerHTML = `<span class="toast-icon">${icons[type] || icons.info}</span><span class="toast-message">${escapeHtml(message)}</span><button class="toast-close" aria-label="Dismiss">&times;</button>`;
+  container.appendChild(toast);
+  toast.querySelector('.toast-close').addEventListener('click', () => toast.remove());
+  setTimeout(() => toast.remove(), 5000);
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+function renderSettingsOverview(data) {
+  const statsContainer = $('#settings-stats');
+  statsContainer.replaceChildren();
+  const usersList = $('#users-list');
+  usersList.replaceChildren();
+
+  if (!data) {
+    statsContainer.appendChild(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Stats unavailable' }));
+    usersList.appendChild(Object.assign(document.createElement('tr'), {
+      innerHTML: '<td colspan="6" class="empty-placeholder">User data unavailable.</td>',
+    }));
     return;
   }
 
-  const createStatRow = (label, value) => {
-    const row = document.createElement('div');
-    row.className = 'stat-row';
-    const labelEl = document.createElement('span');
-    labelEl.className = 'stat-label';
-    labelEl.textContent = label;
-    const valueEl = document.createElement('span');
-    valueEl.className = 'stat-value';
-    valueEl.textContent = value;
-    row.appendChild(labelEl);
-    row.appendChild(valueEl);
-    return row;
-  };
+  const { storage, database, users } = data;
 
-  container.appendChild(createStatRow('Total Backups: ', String(stats.backupCount)));
-  container.appendChild(createStatRow('Database Size: ', formatBytes(stats.databaseSizeBytes)));
-  container.appendChild(createStatRow('Backup Storage: ', formatBytes(stats.totalBackupDiskUsageBytes)));
-  
-  if (stats.lastMigrationTimestamp) {
-    const date = new Date(`${stats.lastMigrationTimestamp}Z`);
-    container.appendChild(createStatRow('Last Migration: ', date.toLocaleString()));
+  const stats = [
+    { label: 'Backup files', value: String(storage?.backupFileCount ?? 0), type: 'muted' },
+    { label: 'Database size', value: formatBytes(storage?.databaseTotalBytes ?? 0), type: 'muted' },
+    { label: 'Backup storage', value: formatBytes(storage?.backupBytes ?? 0), type: 'muted' },
+    { label: 'Users', value: String(database?.counts?.users ?? 0), type: 'muted' },
+    { label: 'Connection profiles', value: String(database?.counts?.connectionProfiles ?? 0), type: 'muted' },
+    { label: 'Backup schedules', value: String(database?.counts?.backupSchedules ?? 0), type: 'muted' },
+  ];
+
+  for (const stat of stats) {
+    const card = document.createElement('div');
+    card.className = 'stat-card';
+    card.appendChild(Object.assign(document.createElement('div'), { className: 'stat-label', textContent: stat.label }));
+    const value = Object.assign(document.createElement('div'), { className: `stat-value ${stat.type}`, textContent: stat.value });
+    card.appendChild(value);
+    statsContainer.appendChild(card);
+  }
+
+  if (!users || !users.length) {
+    usersList.appendChild(Object.assign(document.createElement('tr'), {
+      innerHTML: '<td colspan="6" class="empty-placeholder">No users found.</td>',
+    }));
+    return;
+  }
+
+  const now = new Date();
+  for (const user of users) {
+    const tr = document.createElement('tr');
+    const disabled = Boolean(user.disabled);
+    const created = user.createdAt ? new Date(`${user.createdAt}Z`).toLocaleDateString() : '—';
+    const updated = user.updatedAt ? new Date(`${user.updatedAt}Z`).toLocaleDateString() : '—';
+    const isCurrent = currentUser && user.id === currentUser.id;
+    tr.innerHTML = `
+      <td>
+        <div class="user-cell">
+          <span class="user-name">${escapeHtml(user.username)}</span>
+          ${isCurrent ? '<span style="font-size:10px;padding:1px 6px;border:1px solid var(--border);border-radius:6px;color:var(--muted);">You</span>' : ''}
+        </div>
+        <div class="user-meta">ID ${user.id}</div>
+      </td>
+      <td><span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted);">${escapeHtml(user.role)}</span></td>
+      <td><span style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:${disabled ? varCss('--bad') : varCss('--good')}">${disabled ? '● Disabled' : '● Active'}</span></td>
+      <td>${created}</td>
+      <td>${updated}</td>
+      <td class="user-actions"></td>
+    `;
+    const actions = tr.querySelector('.user-actions');
+    if (!disabled && !isCurrent) {
+      actions.appendChild(makeButton('Disable', 'secondary', () => toggleUser(user.id, true)));
+    } else if (disabled && !isCurrent) {
+      actions.appendChild(makeButton('Enable', 'secondary', () => toggleUser(user.id, false)));
+    }
+    if (!isCurrent) {
+      actions.appendChild(makeButton('Delete', 'destructive', () => deleteUser(user.id, user.username)));
+    }
+    usersList.appendChild(tr);
   }
 }
+
+function varCss(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#475569';
+}
+
+function makeButton(text, variant, handler) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = text;
+  btn.className = `btn btn-${variant}`;
+  btn.addEventListener('click', handler);
+  return btn;
+}
+
+async function toggleUser(id, disable) {
+  const result = await api(`/settings/users/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ disabled }),
+  });
+  if (result.ok) {
+    showToast(`User ${disable ? 'disabled' : 'enabled'}.`, 'success');
+    await loadManagementData();
+  } else {
+    showToast(result.error || 'Failed to update user.', 'error');
+  }
+}
+
+async function deleteUser(id, username) {
+  if (!confirm(`Delete user "${escapeHtml(username)}"? This cannot be undone.`)) return;
+  const result = await api(`/settings/users/${id}`, { method: 'DELETE' });
+  if (result.ok) {
+    showToast(`User "${escapeHtml(username)}" deleted.`, 'success');
+    await loadManagementData();
+  } else {
+    showToast(result.error || 'Failed to delete user.', 'error');
+  }
+}
+
+$('#account-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const message = $('#account-message');
+  message.textContent = '';
+  const result = await api('/settings/account', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      username: form.elements.username.value,
+      currentPassword: form.elements.currentPassword.value,
+      newPassword: form.elements.newPassword.value,
+    }),
+  });
+  if (result.ok) {
+    message.textContent = 'Account saved.';
+    message.className = 'status ok';
+    form.reset();
+    currentUser = result.user;
+    $('#current-role').textContent = `Role: ${currentUser.role}`;
+    $('#current-role').className = `role-badge ${currentUser.role}`;
+    showToast('Account updated.', 'success');
+  } else {
+    message.textContent = result.error || 'Failed to save account.';
+    message.className = 'status error';
+    showToast(result.error || 'Failed to save account.', 'error');
+  }
+});
+
+$('#user-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const message = $('#user-message');
+  message.textContent = '';
+  const result = await api('/settings/users', {
+    method: 'POST',
+    body: JSON.stringify({
+      username: form.elements.username.value,
+      role: form.elements.role.value,
+      password: form.elements.password.value,
+    }),
+  });
+  if (result.ok) {
+    message.textContent = 'User created.';
+    message.className = 'status ok';
+    form.reset();
+    showToast('User created.', 'success');
+    await loadManagementData();
+  } else {
+    message.textContent = result.error || 'Failed to create user.';
+    message.className = 'status error';
+    showToast(result.error || 'Failed to create user.', 'error');
+  }
+});
 
 async function downloadBackup(backupId) {
   try {
