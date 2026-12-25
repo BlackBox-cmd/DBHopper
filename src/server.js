@@ -2,8 +2,11 @@ import express from 'express';
 import http from 'http';
 import session from 'express-session';
 import { WebSocketServer } from 'ws';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+
+import { version } from './lib/version.js';
 
 import { config, validateProductionConfig } from './lib/config.js';
 import { initializeDatabase, getDatabase } from './lib/database.js';
@@ -64,7 +67,7 @@ app.get('/health', (req, res) => {
       status: 'healthy',
       timestamp: new Date().toISOString(),
       db: 'ready',
-      version: '0.2.0'
+      version,
     });
   } catch (error) {
     res.status(503).json({
@@ -79,6 +82,14 @@ app.get('/health', (req, res) => {
 
 app.use('/api', authRouter);
 app.use('/api', requireAuth, connectionsRouter, migrateRouter, profilesRouter, backupsRouter, settingsRouter, adminRouter, syncRouter, replicationRouter);
+// Serve the SPA index with the version injected from package.json (single source of truth)
+const indexPath = path.join(__dirname, 'public', 'index.html');
+const indexTemplate = fs.readFileSync(indexPath, 'utf8');
+app.get('/', (req, res) => {
+  res.set('Content-Type', 'text/html; charset=utf-8');
+  res.send(indexTemplate.replace('{{VERSION}}', version));
+});
+
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/assets', express.static(path.join(__dirname, 'assets')));
 
