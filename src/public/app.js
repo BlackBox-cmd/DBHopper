@@ -61,13 +61,23 @@ async function api(url, options = {}) {
 }
 
 function showLogin() { $('#app-view').hidden = true; $('#logout-btn').hidden = true; $('#login-view').hidden = false; }
-function showApp() { $('#login-view').hidden = true; $('#app-view').hidden = false; $('#logout-btn').hidden = false; loadManagementData(); }
+function showApp() {
+  $('#login-view').hidden = true;
+  $('#app-view').hidden = false;
+  $('#logout-btn').hidden = false;
+  const roleBadge = $('#current-role');
+  if (currentUser) {
+    roleBadge.textContent = `Role: ${currentUser.role}`;
+    if (currentUser.role === 'admin') $('#admin-settings').hidden = false;
+  }
+  loadManagementData();
+}
 
 $('#login-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(event.target));
   const result = await api('/auth/login', { method: 'POST', body: JSON.stringify(values) });
-  if (result.ok) { event.target.reset(); $('#login-error').textContent = ''; showApp(); }
+  if (result.ok) { event.target.reset(); $('#login-error').textContent = ''; currentUser = result.user; showApp(); }
   else $('#login-error').textContent = result.error;
 });
 $('#logout-btn').addEventListener('click', async () => { await api('/auth/logout', { method: 'POST' }); showLogin(); });
