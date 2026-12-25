@@ -1,6 +1,6 @@
 {
   "name": "dbhopper",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Self-hosted web app for migrating data between MySQL databases",
   "main": "src/server.js",
   "type": "module",

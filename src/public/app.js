@@ -343,6 +343,24 @@ async function saveProfile(event) {
 
 $('#profile-form').addEventListener('submit', saveProfile);
 
+async function testFormConnection(prefix) {
+  const form = $('#profile-form');
+  const status = $(`#test-${prefix}-status`);
+  status.textContent = 'Testing…';
+  status.className = 'status';
+  const result = await api('/api/test-connection', {
+    method: 'POST',
+    body: JSON.stringify(readProfileConnection(form, prefix)),
+  });
+  status.textContent = result.ok
+    ? `Connected (${result.tableCount} tables)`
+    : `Failed: ${result.error}`;
+  status.className = `status ${result.ok ? 'ok' : 'error'}`;
+}
+
+$('#test-source-connection-btn').addEventListener('click', () => testFormConnection('source'));
+$('#test-target-connection-btn').addEventListener('click', () => testFormConnection('target'));
+
 $('#save-migration-profile-btn').addEventListener('click', () => {
   const name = prompt('Profile name');
   if (!name?.trim()) return;

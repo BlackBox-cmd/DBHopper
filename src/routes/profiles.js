@@ -108,12 +108,18 @@ export function getConnectionProfile(id, role = 'source', user = null) {
   return role === 'target' ? getTargetConnection(row) : getSourceConnection(row);
 }
 
+function safeDecrypt(value) {
+  try { return decrypt(value); } catch { return null; }
+}
+
 function toProfileResponse(row) {
+  const sourcePassword = safeDecrypt(row.encrypted_password);
+  const targetPassword = row.target_encrypted_password ? safeDecrypt(row.target_encrypted_password) : null;
   return {
     id: row.id,
     name: row.name,
-    source: { host: row.host, port: row.port, user: row.username, password: decrypt(row.encrypted_password), database: row.database, ssl: Boolean(row.ssl) },
-    target: row.targetHost ? { host: row.targetHost, port: row.targetPort, user: row.targetUsername, password: decrypt(row.target_encrypted_password), database: row.targetDatabase, ssl: Boolean(row.targetSsl) } : null,
+    source: { host: row.host, port: row.port, user: row.username, password: sourcePassword, database: row.database, ssl: Boolean(row.ssl) },
+    target: row.targetHost ? { host: row.targetHost, port: row.targetPort, user: row.targetUsername, password: targetPassword, database: row.targetDatabase, ssl: Boolean(row.targetSsl) } : null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
