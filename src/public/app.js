@@ -150,6 +150,8 @@ for (const button of document.querySelectorAll('.test-btn')) button.addEventList
   status.textContent = result.ok ? `Connected (${result.tableCount} tables)` : result.error;
   status.className = `status ${result.ok ? 'ok' : 'error'}`;
   $('#migrate-btn').disabled = !(tested.source && tested.target);
+  if (result.ok) showToast(`${which} connection tested successfully.`, 'success');
+  else showToast(`${which} connection test failed: ${result.error}`, 'error');
 });
 
 $('#migration-profile').addEventListener('change', () => {
@@ -174,7 +176,7 @@ $('#migrate-btn').addEventListener('click', async () => {
   $('#queue-status').hidden = true;
   $('#queue-status').textContent = '';
   $('#log-output').textContent = '';
-  $('#cancel-btn').hidden = false; // Show cancel button during migration
+  $('#cancel-btn').hidden = false;
   const body = loadedProfileId
     ? { profileId: loadedProfileId }
     : { source: readForm($('#source-form')), target: readForm($('#target-form')) };
@@ -182,13 +184,15 @@ $('#migrate-btn').addEventListener('click', async () => {
   if (!result.ok) {
     appendLog(`Failed to start migration: ${result.error}`);
     $('#cancel-btn').hidden = true;
+    showToast(`Migration failed to start: ${result.error}`, 'error');
     return;
   }
-  
+
+  showToast('Migration started.', 'info');
   // Store jobId for potential cancellation and reconnect
   window.currentJobId = result.jobId;
   window.lastReceivedSequenceNumber = -1;
-  
+
   connectWebSocket(result.jobId);
 });
 
@@ -243,11 +247,14 @@ async function connectWebSocket(jobId, retryCount = 0) {
     if (message.type === 'queueUpdate') {
       const pos = message.queuePosition;
       const len = message.queueLength;
+      const banner = $('#queue-status');
       if (pos > 0) {
-        $('#queue-status').hidden = false;
-        $('#queue-status').textContent = `⏳ Waiting in queue: position ${pos + 1} of ${len}`;
+        banner.hidden = false;
+        banner.className = 'queue-banner';
+        banner.textContent = `Waiting in queue: position ${pos + 1} of ${len}`;
       } else {
-        $('#queue-status').hidden = true;
+        banner.hidden = true;
+        banner.className = 'queue-banner hidden';
       }
     }
     if (message.type === 'result') { 
@@ -318,8 +325,10 @@ function showResult({ ok, report, error }) {
   $('#result-section').hidden = false;
   const summary = $('#result-summary');
   summary.textContent = error || (ok ? 'Migration verified — all table row counts match.' : 'Migration completed but some row counts do not match.');
-  summary.className = ok ? 'ok' : 'bad';
+  summary.className = `result-banner ${ok ? 'ok' : 'bad'}`;
   const body = $('#result-table tbody');
+  if (ok) showToast('Migration verified — all table row counts match.', 'success');
+  else showToast(error || 'Migration completed but some row counts do not match.', error ? 'error' : 'warning');
   body.replaceChildren();
   for (const row of report?.rows || []) {
     const tr = document.createElement('tr');
@@ -406,8 +415,7 @@ $('#replication-target-form').addEventListener('submit', async (event) => {
 });
 
 $('#profiles-export-btn').addEventListener('click', async () => {
-  const password = $('#profiles-export-password').value;
-  const response = await fetch('/api/settings/profiles/export', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.csrfToken }, body: JSON.stringify({ currentPassword: password }) });
+  const response = await fetch('/api/settings/profiles/export', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.csrfToken }, body: JSON.stringify({}) });
   if (!response.ok) { const error = await response.json().catch(() => ({})); $('#profiles-portability-message').textContent = error.error || 'Profile export failed.'; return; }
   const blob = await response.blob();
   const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'dbhopper-profiles.json'; link.click(); URL.revokeObjectURL(link.href);
@@ -419,7 +427,7 @@ $('#profiles-import-btn').addEventListener('click', async () => {
   if (!file) return;
   try {
     const exportData = JSON.parse(await file.text());
-    const result = await api('/settings/profiles/import', { method: 'POST', body: JSON.stringify({ currentPassword: $('#profiles-import-password').value, exportData }) });
+    const result = await api('/settings/profiles/import', { method: 'POST', body: JSON.stringify({ exportData }) });
     const message = $('#profiles-portability-message');
     message.textContent = result.ok ? `Imported ${result.imported} profiles.` : result.error;
     message.className = `status ${result.ok ? 'ok' : 'error'}`;

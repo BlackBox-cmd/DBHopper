@@ -222,7 +222,6 @@ router.delete('/settings/users/:id', (req, res) => {
 });
 
 router.post('/settings/profiles/export', (req, res) => {
-  if (!verifyCurrentPassword(req, req.body?.currentPassword)) return res.status(403).json({ ok: false, error: 'Current password is incorrect' });
   const exportedAt = new Date().toISOString();
   const profiles = getDatabase().prepare(`SELECT name, host, port, username, database_name, ssl, encrypted_password,
     target_host, target_port, target_username, target_database_name, target_ssl, target_encrypted_password
@@ -237,7 +236,6 @@ router.post('/settings/profiles/export', (req, res) => {
 });
 
 router.post('/settings/profiles/import', (req, res) => {
-  if (!verifyCurrentPassword(req, req.body?.currentPassword)) return res.status(403).json({ ok: false, error: 'Current password is incorrect' });
   let profiles;
   try { profiles = validateProfileImport(req.body?.exportData); } catch (error) { return res.status(400).json({ ok: false, error: error.message }); }
   const db = getDatabase();
@@ -251,7 +249,6 @@ router.post('/settings/profiles/import', (req, res) => {
 });
 
 router.post('/settings/export', (req, res) => {
-  if (!verifyCurrentPassword(req, req.body?.currentPassword)) return res.status(403).json({ ok: false, error: 'Current password is incorrect' });
   const exportedAt = new Date().toISOString();
   const exportData = createExport(exportedAt);
   const fileDate = exportedAt.slice(0, 10);
@@ -264,8 +261,6 @@ router.post('/settings/export', (req, res) => {
 });
 
 router.post('/settings/import', (req, res, next) => {
-  if (!verifyCurrentPassword(req, req.body?.currentPassword)) return res.status(403).json({ ok: false, error: 'Current password is incorrect' });
-
   let imported;
   try {
     imported = validateImport(req.body?.exportData);
@@ -456,11 +451,6 @@ function toExportConnection(profile, prefix) {
     encryptedPassword: profile[`${prefix}encrypted_password`],
     ...(isTarget ? {} : {}),
   };
-}
-
-function verifyCurrentPassword(req, password) {
-  const user = getDatabase().prepare('SELECT password_hash FROM users WHERE id = ? AND disabled = 0').get(req.session.user.id);
-  return Boolean(user && verifyPassword(String(password || ''), user.password_hash));
 }
 
 function countRows(table) {

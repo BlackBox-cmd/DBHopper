@@ -32,13 +32,13 @@ test('exports encrypted profiles without plaintext credentials and imports them'
   db.prepare(`INSERT INTO connection_profiles (name, host, port, username, database_name, encrypted_password) VALUES (?, ?, ?, ?, ?, ?)`)
     .run(`portable-${Date.now()}`, 'mysql.example.test', 3306, 'dbuser', 'appdb', encrypt('not-plaintext'));
 
-  const exported = await request(app).post('/settings/profiles/export').send({ currentPassword: 'Test-password-1234' });
+  const exported = await request(app).post('/settings/profiles/export').send({});
   expect(exported.status).toBe(200);
   expect(JSON.stringify(exported.body)).not.toContain('not-plaintext');
   expect(exported.body.format).toBe('dbhopper-profile-export');
 
   const profile = exported.body.profiles.find((entry) => entry.source.host === 'mysql.example.test');
-  const imported = await request(app).post('/settings/profiles/import').send({ currentPassword: 'Test-password-1234', exportData: { ...exported.body, profiles: [{ ...profile, name: `${profile.name}-copy` }] } });
+  const imported = await request(app).post('/settings/profiles/import').send({ exportData: { ...exported.body, profiles: [{ ...profile, name: `${profile.name}-copy` }] } });
   expect([201, 409]).toContain(imported.status);
   expect(imported.body.ok).toBe(imported.status === 201);
 });

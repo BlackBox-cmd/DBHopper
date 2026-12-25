@@ -18,14 +18,100 @@
     <section id="app-view" hidden>
       <div id="toast-container" aria-live="polite" aria-label="Notifications"></div>
       <nav><button data-view="migrate" class="active">Migration</button><button data-view="profiles">Profiles</button><button data-view="backups">Backups</button><button data-view="sync-schedules">Sync Schedules</button><button data-view="replication">Replicas</button><button data-view="settings">Settings</button></nav>
-      <section id="migrate-view" class="view">
-        <div class="profile-loader"><label>Migration profile <select id="migration-profile"><option value="">Choose a saved source + target pair</option></select></label><button id="load-profile-btn" type="button" disabled>Load profile</button></div>
+      <section id="migrate-view" class="view migration-view">
+        <div class="migration-header">
+          <div class="migration-title">
+            <h2>Migration</h2>
+            <p class="hint">Copy data from a source MySQL database to a target. Test both connections before migrating.</p>
+          </div>
+        </div>
+
+        <div class="profile-loader-bar">
+          <label>Migration profile</label>
+          <select id="migration-profile"><option value="">Choose a saved source + target pair</option></select>
+          <button id="load-profile-btn" type="button" disabled>Load profile</button>
+        </div>
+
         <div class="conn-grid">
-          <form id="source-form" class="conn-card"><h2>Source</h2><label>Host <input name="host" required /></label><label>Port <input name="port" value="3306" /></label><label>User <input name="user" required /></label><label>Password <input name="password" type="password" /></label><label>Database <input name="database" required /></label><label class="checkbox"><input name="ssl" type="checkbox" /> Require SSL</label><button type="button" class="test-btn" data-target="source">Test connection</button><span class="status" id="source-status"></span></form>
-          <form id="target-form" class="conn-card"><h2>Target</h2><label>Host <input name="host" required /></label><label>Port <input name="port" value="3306" /></label><label>User <input name="user" required /></label><label>Password <input name="password" type="password" /></label><label>Database <input name="database" required /></label><label class="checkbox"><input name="ssl" type="checkbox" /> Require SSL</label><button type="button" class="test-btn" data-target="target">Test connection</button><span class="status" id="target-status"></span></form>
-        </div><div class="migration-actions"><button id="migrate-btn" disabled>Migrate</button><button id="save-migration-profile-btn" type="button">Save as profile</button></div><p class="hint">Load a profile or enter both connections, then test both before migrating.</p>
-        <section id="progress-section" hidden><h2>Migration progress</h2><div id="queue-status" class="status" hidden></div><pre id="log-output"></pre><button id="cancel-btn" type="button" hidden>Cancel migration</button></section>
-        <section id="result-section" hidden><h2>Migration & Verification result</h2><div id="result-summary"></div><div id="verification-progress" hidden><h3>Verification status</h3><div class="progress-bar"><div id="verification-bar" class="progress" style="width: 0%"></div></div><p id="verification-status-text">Initializing verification...</p></div><div id="verification-results" hidden><h3>Verification details</h3><div class="verification-summary"><div class="metric"><div class="metric-label">Tables</div><div id="verify-tables-metric" class="metric-value">-</div></div><div class="metric"><div class="metric-label">Columns</div><div id="verify-columns-metric" class="metric-value">-</div></div><div class="metric"><div class="metric-label">Indexes</div><div id="verify-indexes-metric" class="metric-value">-</div></div><div class="metric"><div class="metric-label">ForeignKeys</div><div id="verify-fks-metric" class="metric-value">-</div></div><div class="metric"><div class="metric-label">Rows</div><div id="verify-rows-metric" class="metric-value">-</div></div></div><div id="issues-section" hidden><h4>Issues found</h4><div id="issues-list" class="stack"></div></div><div class="export-buttons"><button id="export-json-btn" type="button">Export as JSON</button><button id="export-csv-btn" type="button">Export as CSV</button></div></div><table id="result-table"><thead><tr><th>Table</th><th>Source rows</th><th>Target rows</th><th>Match</th></tr></thead><tbody></tbody></table><button id="reset-btn">Run another migration</button></section>
+          <form id="source-form" class="conn-card">
+            <h2>Source</h2>
+            <div class="field"><label>Host <input name="host" required /></label></div>
+            <div class="field"><label>Port <input name="port" value="3306" /></label></div>
+            <div class="field"><label>User <input name="user" required /></label></div>
+            <div class="field"><label>Password <input name="password" type="password" /></label></div>
+            <div class="field"><label>Database <input name="database" required /></label></div>
+            <div class="field checkbox"><label><input name="ssl" type="checkbox" /> Require SSL</label></div>
+            <div class="actions"><button type="button" class="test-btn" data-target="source">Test connection</button></div>
+            <span class="status" id="source-status"></span>
+          </form>
+          <form id="target-form" class="conn-card">
+            <h2>Target</h2>
+            <div class="field"><label>Host <input name="host" required /></label></div>
+            <div class="field"><label>Port <input name="port" value="3306" /></label></div>
+            <div class="field"><label>User <input name="user" required /></label></div>
+            <div class="field"><label>Password <input name="password" type="password" /></label></div>
+            <div class="field"><label>Database <input name="database" required /></label></div>
+            <div class="field checkbox"><label><input name="ssl" type="checkbox" /> Require SSL</label></div>
+            <div class="actions"><button type="button" class="test-btn" data-target="target">Test connection</button></div>
+            <span class="status" id="target-status"></span>
+          </form>
+        </div>
+
+        <div class="migration-actions">
+          <button id="migrate-btn" disabled>Migrate</button>
+          <button id="save-migration-profile-btn" type="button">Save as profile</button>
+        </div>
+
+        <section id="progress-section" class="progress-section" hidden>
+          <h2>Migration progress</h2>
+          <div id="queue-status" class="queue-banner hidden">Waiting in queue</div>
+          <div class="log-panel" id="log-output"></div>
+          <button id="cancel-btn" type="button" class="cancel-btn">Cancel migration</button>
+        </section>
+
+        <section id="result-section" class="result-section" hidden>
+          <h2>Migration &amp; Verification result</h2>
+          <div id="result-summary" class="result-banner"></div>
+
+          <div class="verification-panel">
+            <div id="verification-progress" class="verification-panel" hidden>
+              <h3>Verification status</h3>
+              <div class="progress-track"><div id="verification-bar" class="progress-fill" style="width: 0%"></div></div>
+              <p id="verification-status-text" class="verification-status">Initializing verification...</p>
+            </div>
+
+            <div id="verification-results" class="verification-panel" hidden>
+              <h3>Verification details</h3>
+              <div class="metrics-grid">
+                <div class="metric-card"><div class="metric-label">Tables</div><div id="verify-tables-metric" class="metric-value">-</div></div>
+                <div class="metric-card"><div class="metric-label">Columns</div><div id="verify-columns-metric" class="metric-value">-</div></div>
+                <div class="metric-card"><div class="metric-label">Indexes</div><div id="verify-indexes-metric" class="metric-value">-</div></div>
+                <div class="metric-card"><div class="metric-label">ForeignKeys</div><div id="verify-fks-metric" class="metric-value">-</div></div>
+                <div class="metric-card"><div class="metric-label">Rows</div><div id="verify-rows-metric" class="metric-value">-</div></div>
+              </div>
+
+              <div id="issues-section" class="issues-panel">
+                <h4>Issues found</h4>
+                <div id="issues-list" class="issues-list"></div>
+              </div>
+
+              <div class="export-actions">
+                <button id="export-json-btn" type="button">Export as JSON</button>
+                <button id="export-csv-btn" type="button">Export as CSV</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="result-table-wrap">
+            <table id="result-table">
+              <thead><tr><th>Table</th><th>Source rows</th><th>Target rows</th><th>Match</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <button id="reset-btn" class="reset-btn">Run another migration</button>
+        </section>
+      </section>
       </section>
       <section id="profiles-view" class="view" hidden><div class="split"><form id="profile-form" class="conn-card"><h2>Save migration profile</h2><label>Name <input name="name" required placeholder="Production to reporting" /></label><fieldset><legend>Source connection</legend><label>Host <input name="sourceHost" required /></label><label>Port <input name="sourcePort" value="3306" /></label><label>User <input name="sourceUser" required /></label><label>Password <input name="sourcePassword" type="password" required /></label><label>Database <input name="sourceDatabase" required /></label><label class="checkbox"><input name="sourceSsl" type="checkbox" /> Require SSL</label><button type="button" id="test-source-connection-btn">Test Source Connection</button><span id="test-source-status" class="status"></span></fieldset><fieldset><legend>Target connection</legend><label>Host <input name="targetHost" required /></label><label>Port <input name="targetPort" value="3306" /></label><label>User <input name="targetUser" required /></label><label>Password <input name="targetPassword" type="password" required /></label><label>Database <input name="targetDatabase" required /></label><label class="checkbox"><input name="targetSsl" type="checkbox" /> Require SSL</label><button type="button" id="test-target-connection-btn">Test Target Connection</button><span id="test-target-status" class="status"></span></fieldset><button>Save profile</button><p id="profile-message" class="status"></p></form><div><h2>Saved profiles</h2><div id="profiles-list" class="stack"></div></div></div></section>
       <section id="backups-view" class="view" hidden><div class="split"><form id="schedule-form" class="conn-card"><h2>Schedule backup</h2><label>Schedule name <input name="name" required placeholder="Daily production backup" /></label><label>Backup source profile <select name="profileId" id="schedule-profile" required></select></label><p class="hint">Backups always use the profile's Source connection.</p><label>Cron expression <input name="cronExpression" value="0 2 * * *" required /></label><p class="hint">Example: <code>0 2 * * *</code> runs daily at 02:00.</p><label>Retention days <input name="retentionDays" type="number" min="1" value="30" required /></label><button>Create schedule</button><p id="schedule-message" class="status"></p></form><div><h2>Backup schedules</h2><div id="schedules-list" class="stack"></div></div></div><h2>Recent backups</h2><div id="runs-list" class="stack"></div></section>
@@ -122,10 +208,8 @@
             <section class="settings-section settings-form">
               <h2>Portable profiles</h2>
               <p class="hint">Export encrypted MySQL profiles and import them on another DBHopper host using the same CREDENTIAL_ENCRYPTION_KEY.</p>
-              <label>Current password <input id="profiles-export-password" type="password" autocomplete="current-password" required /></label>
               <button id="profiles-export-btn" type="button">Export profiles</button>
               <label>Profile JSON file <input id="profiles-import-file" type="file" accept="application/json,.json" required /></label>
-              <label>Current password <input id="profiles-import-password" type="password" autocomplete="current-password" required /></label>
               <button id="profiles-import-btn" type="button">Import profiles</button>
               <p id="profiles-portability-message" class="status"></p>
             </section>
@@ -134,7 +218,6 @@
             <section class="settings-section settings-form">
               <h2>Export settings</h2>
               <p class="warning">The JSON export includes password hashes and encrypted database passwords. Store it securely.</p>
-              <label>Current password <input id="export-password" type="password" autocomplete="current-password" required /></label>
               <button id="export-btn" type="button">Download JSON export</button>
               <p id="export-message" class="status"></p>
             </section>
@@ -145,7 +228,6 @@
             <h2>Import settings</h2>
             <p class="warning">Import replaces all users, saved profiles, and backup schedules. Everyone will be signed out. Backup archives and run history are not imported.</p>
             <label>Settings JSON file <input id="import-file" type="file" accept="application/json,.json" required /></label>
-            <label>Current password <input id="import-password" type="password" autocomplete="current-password" required /></label>
             <div class="settings-actions">
               <button id="import-btn" type="button" class="btn-danger">Replace settings from JSON</button>
             </div>
