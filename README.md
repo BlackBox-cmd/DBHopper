@@ -1,5 +1,11 @@
 # DBHopper
 
+[![npm version](https://img.shields.io/npm/v/dbhopper?label=npm)](https://www.npmjs.com/package/dbhopper)
+[![Docker pulls](https://img.shields.io/docker/pulls/blackbox-cmd/dbhopper)](https://hub.docker.com/r/blackbox-cmd/dbhopper)
+[![GitHub Container Registry](https://img.shields.io/badge/ghcr.io-blackbox--cmd/dbhopper-blue)](https://github.com/BlackBox-cmd/dbhopper/pkgs/container/dbhopper)
+
+**Version:** `0.3.1`
+
 DBHopper is a self-hosted MySQL tool for:
 
 - streaming a migration from one MySQL database to another;
@@ -8,8 +14,17 @@ DBHopper is a self-hosted MySQL tool for:
 - scheduling compressed MySQL backups with retention; and
 - administering the app through one local administrator account.
 
-The recommended deployment is Docker. The image includes the `mysql` and
-`mysqldump` clients required for migrations and backups.
+## Installation
+
+Choose one of the two supported installation methods:
+
+- **npm** — install and run locally with Node.js (development or self-hosted).
+- **Docker** — recommended deployment; includes the `mysql` and `mysqldump`
+  clients required for migrations and backups.
+
+See **Local development** below for the npm setup, and **Docker quick start**
+below for the Docker setup.
+
 
 ## Before you start
 

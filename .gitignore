@@ -1,12 +1,42 @@
+# Editors and IDEs
 .vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Node.js
 node_modules/
-docs/
-test/
-.env
-*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 package-lock.json
+
+# Environment files (never commit real secrets)
+.env
+.env.local
+.env.*.local
+
+# Logs and coverage
+logs/
+coverage/
+.nyc_output/
+
+# Test output artifacts (test source files remain tracked)
+test/
+
+# Dependency tooling
 .flowbaby/
-.github/
+
+# Docs build output
+docs/
+
+# Persistent application data (SQLite + backups) — do not commit
 /data/dbhopper.sqlite
 /data/dbhopper.sqlite-wal
 /data/dbhopper.sqlite-shm
