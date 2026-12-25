@@ -112,7 +112,82 @@
           <button id="reset-btn" class="reset-btn">Run another migration</button>
         </section>
       </section>
-      <section id="profiles-view" class="view" hidden><div class="split"><form id="profile-form" class="conn-card"><h2>Save migration profile</h2><label>Name <input name="name" required placeholder="Production to reporting" /></label><fieldset><legend>Source connection</legend><label>Host <input name="sourceHost" required /></label><label>Port <input name="sourcePort" value="3306" /></label><label>User <input name="sourceUser" required /></label><label>Password <input name="sourcePassword" type="password" required /></label><label>Database <input name="sourceDatabase" required /></label><label class="checkbox"><input name="sourceSsl" type="checkbox" /> Require SSL</label><button type="button" id="test-source-connection-btn">Test Source Connection</button><span id="test-source-status" class="status"></span></fieldset><fieldset><legend>Target connection</legend><label>Host <input name="targetHost" required /></label><label>Port <input name="targetPort" value="3306" /></label><label>User <input name="targetUser" required /></label><label>Password <input name="targetPassword" type="password" required /></label><label>Database <input name="targetDatabase" required /></label><label class="checkbox"><input name="targetSsl" type="checkbox" /> Require SSL</label><button type="button" id="test-target-connection-btn">Test Target Connection</button><span id="test-target-status" class="status"></span></fieldset><button>Save profile</button><p id="profile-message" class="status"></p></form><div><h2>Saved profiles</h2><div id="profiles-list" class="stack"></div></div></div></section>
+      <section id="profiles-view" class="view profiles-view" hidden>
+        <div class="profiles-header">
+          <div class="profiles-title">
+            <h2>Profiles</h2>
+            <p class="hint">Save and manage source + target connection pairs for migrations and backups.</p>
+          </div>
+        </div>
+
+        <!-- Create profile form -->
+        <form id="profile-form" class="profile-form-card">
+          <h2>Create profile</h2>
+          <div class="profile-form-row full-width">
+            <div><label>Profile name <input name="name" required placeholder="Production to reporting" /></label></div>
+          </div>
+          <div class="profile-form-row">
+            <div>
+              <label>Source host <input name="sourceHost" required /></label>
+            </div>
+            <div>
+              <label>Source port <input name="sourcePort" value="3306" /></label>
+            </div>
+          </div>
+          <div class="profile-form-row">
+            <div>
+              <label>Source user <input name="sourceUser" required /></label>
+            </div>
+            <div>
+              <label>Source password <input name="sourcePassword" type="password" required /></label>
+            </div>
+          </div>
+          <div class="profile-form-row">
+            <div>
+              <label>Source database <input name="sourceDatabase" required /></label>
+            </div>
+            <div class="checkbox"><label><input name="sourceSsl" type="checkbox" /> Require SSL</label></div>
+          </div>
+          <div class="profile-form-row">
+            <div>
+              <label>Target host <input name="targetHost" /></label>
+            </div>
+            <div>
+              <label>Target port <input name="targetPort" value="3306" /></label>
+            </div>
+          </div>
+          <div class="profile-form-row">
+            <div>
+              <label>Target user <input name="targetUser" /></label>
+            </div>
+            <div>
+              <label>Target password <input name="targetPassword" type="password" /></label>
+            </div>
+          </div>
+          <div class="profile-form-row">
+            <div>
+              <label>Target database <input name="targetDatabase" /></label>
+            </div>
+            <div class="checkbox"><label><input name="targetSsl" type="checkbox" /> Require SSL</label></div>
+          </div>
+          <div class="profile-actions">
+            <button type="submit">Save profile</button>
+            <button type="button" id="test-source-connection-btn">Test Source</button>
+            <button type="button" id="test-target-connection-btn">Test Target</button>
+          </div>
+          <p id="profile-message" class="status"></p>
+        </form>
+
+        <!-- Saved profiles list -->
+        <div class="profile-list">
+          <h2 style="margin:0 0 10px;font-size:14px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted);">Saved profiles</h2>
+          <div id="profiles-list"></div>
+          <div id="profiles-empty" class="empty-state-profiles" hidden>
+            <p>No profiles saved yet.</p>
+            <button id="create-profile-empty-btn" class="btn btn-primary">Create your first profile</button>
+          </div>
+        </div>
+      </section>
       <section id="backups-view" class="view" hidden><div class="split"><form id="schedule-form" class="conn-card"><h2>Schedule backup</h2><label>Schedule name <input name="name" required placeholder="Daily production backup" /></label><label>Backup source profile <select name="profileId" id="schedule-profile" required></select></label><p class="hint">Backups always use the profile's Source connection.</p><label>Cron expression <input name="cronExpression" value="0 2 * * *" required /></label><p class="hint">Example: <code>0 2 * * *</code> runs daily at 02:00.</p><label>Retention days <input name="retentionDays" type="number" min="1" value="30" required /></label><button>Create schedule</button><p id="schedule-message" class="status"></p></form><div><h2>Backup schedules</h2><div id="schedules-list" class="stack"></div></div></div><h2>Recent backups</h2><div id="runs-list" class="stack"></div></section>
       <section id="replication-view" class="view" hidden>
         <div class="split">

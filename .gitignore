@@ -35,6 +35,7 @@ test/
 
 # Docs build output
 docs/
+design-system/
 
 # Persistent application data (SQLite + backups) — do not commit
 /data/dbhopper.sqlite

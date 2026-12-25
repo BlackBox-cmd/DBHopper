@@ -347,35 +347,37 @@ $('#reset-btn').addEventListener('click', () => { $('#result-section').hidden = 
 async function saveProfile(event) {
   event.preventDefault();
   const form = event.target;
-  const result = await api('/profiles', {
-    method: 'POST',
+  const isUpdate = Boolean(window.editingProfileId);
+  const url = isUpdate ? `/profiles/${window.editingProfileId}` : '/profiles';
+  const method = isUpdate ? 'PATCH' : 'POST';
+  const result = await api(url, {
+    method,
     body: JSON.stringify({
       name: form.elements.name.value,
       source: readProfileConnection(form, 'source'),
       target: readProfileConnection(form, 'target'),
     }),
   });
-  const message = $('#profile-message');
-  message.textContent = result.ok ? 'Profile saved.' : result.error;
-  message.className = `status ${result.ok ? 'ok' : 'error'}`;
-  if (result.ok) { form.reset(); await loadManagementData(); }
+  if (result.ok) {
+    showToast(isUpdate ? 'Profile updated.' : 'Profile saved.', 'success');
+    form.reset();
+    window.editingProfileId = null;
+    await loadManagementData();
+  } else {
+    showToast(result.error || (isUpdate ? 'Failed to update profile.' : 'Failed to save profile.'), 'error');
+  }
 }
 
 $('#profile-form').addEventListener('submit', saveProfile);
 
 async function testFormConnection(prefix) {
   const form = $('#profile-form');
-  const status = $(`#test-${prefix}-status`);
-  status.textContent = 'Testing…';
-  status.className = 'status';
   const result = await api('/api/test-connection', {
     method: 'POST',
     body: JSON.stringify(readProfileConnection(form, prefix)),
   });
-  status.textContent = result.ok
-    ? `Connected (${result.tableCount} tables)`
-    : `Failed: ${result.error}`;
-  status.className = `status ${result.ok ? 'ok' : 'error'}`;
+  if (result.ok) showToast(`${prefix} connection successful (${result.tableCount} tables).`, 'success');
+  else showToast(`${prefix} connection test failed: ${result.error}`, 'error');
 }
 
 $('#test-source-connection-btn').addEventListener('click', () => testFormConnection('source'));
@@ -400,6 +402,11 @@ $('#save-migration-profile-btn').addEventListener('click', () => {
   $('#profile-message').textContent = 'Review the copied connections, then save the paired profile.';
   $('#profile-message').className = 'status';
 });
+
+  $('#create-profile-empty-btn').addEventListener('click', () => {
+    document.querySelector('nav button[data-view="profiles"]').click();
+    $('#profile-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
 
 $('#replication-target-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -580,41 +587,97 @@ function renderProfiles() {
   const list = $('#profiles-list');
   const backupSelect = $('#schedule-profile');
   const migrationSelect = $('#migration-profile');
+  const emptyState = $('#profiles-empty');
   const selectedMigrationProfile = migrationSelect.value;
   list.replaceChildren();
   backupSelect.replaceChildren();
   migrationSelect.replaceChildren(new Option('Choose a saved source + target pair', ''));
 
   if (!profiles.length) {
-    list.textContent = 'No saved profiles yet.';
+    emptyState.hidden = false;
     backupSelect.append(new Option('Create a profile first', ''));
     $('#load-profile-btn').disabled = true;
     return;
   }
 
+  emptyState.hidden = true;
   for (const profile of profiles) {
     backupSelect.append(new Option(`${profile.name} (Source)`, profile.id));
     if (profile.target) migrationSelect.append(new Option(profile.name, profile.id));
+
     const source = formatConnection(profile.source);
-    const target = profile.target ? formatConnection(profile.target) : 'No target connection (backup-only legacy profile)';
-    const item = card(`${profile.name} — Source: ${source} — Target: ${target}`);
-    item.append(
-      action('Test Source', () => testSavedProfile(profile, 'source')),
-      action('Test Target', () => testSavedProfile(profile, 'target')),
-      action('Delete', async () => {
-        if (confirm(`Delete ${profile.name}?`)) {
-          await api(`/profiles/${profile.id}`, { method: 'DELETE' });
+    const target = profile.target ? formatConnection(profile.target) : 'No target';
+    const item = document.createElement('div');
+    item.className = 'profile-card';
+
+    const header = document.createElement('div');
+    header.className = 'profile-card-header';
+    const name = document.createElement('div');
+    name.className = 'profile-card-name';
+    name.textContent = profile.name;
+    const status = document.createElement('span');
+    status.className = 'status-badge';
+    status.textContent = profile.target ? 'Configured' : 'Source only';
+    status.className = `status-badge ${profile.target ? 'healthy' : 'degraded'}`;
+    header.append(name, status);
+
+    const meta = document.createElement('div');
+    meta.className = 'profile-card-meta';
+    meta.textContent = `ID ${profile.id}`;
+
+    const conn = document.createElement('div');
+    conn.className = `profile-connection ${profile.target ? '' : 'single'}`;
+    conn.innerHTML = `
+      <div><div class="label">Source</div><div class="value">${escapeHtml(source)}</div></div>
+      <div><div class="label">Target</div><div class="value">${escapeHtml(target)}</div></div>
+    `;
+
+    const actions = document.createElement('div');
+    actions.className = 'profile-actions-group';
+    actions.append(
+      makeButton('Test Source', 'secondary', () => testSavedProfile(profile, 'source')),
+      makeButton('Test Target', 'secondary', () => testSavedProfile(profile, 'target')),
+      makeButton('Edit', 'secondary', () => loadProfileIntoForm(profile)),
+      makeButton('Delete', 'destructive', async () => {
+        if (!confirm(`Delete profile "${escapeHtml(profile.name)}"?`)) return;
+        const result = await api(`/profiles/${profile.id}`, { method: 'DELETE' });
+        if (result.ok) {
+          showToast(`Profile "${escapeHtml(profile.name)}" deleted.`, 'success');
           if (loadedProfileId === profile.id) { loadedProfileId = null; resetMigrationTests(); }
-          loadManagementData();
+          await loadManagementData();
+        } else {
+          showToast(result.error || 'Failed to delete profile.', 'error');
         }
       }),
     );
+
+    item.append(header, meta, conn, actions);
     list.append(item);
   }
 
   if (selectedMigrationProfile && profiles.some((profile) => String(profile.id) === selectedMigrationProfile && profile.target)) migrationSelect.value = selectedMigrationProfile;
   if (loadedProfileId && !profiles.some((profile) => profile.id === loadedProfileId && profile.target)) { loadedProfileId = null; resetMigrationTests(); }
   $('#load-profile-btn').disabled = !migrationSelect.value;
+}
+
+function loadProfileIntoForm(profile) {
+  const form = $('#profile-form');
+  form.elements.name.value = profile.name;
+  form.elements.sourceHost.value = profile.source.host;
+  form.elements.sourcePort.value = profile.source.port;
+  form.elements.sourceUser.value = profile.source.user;
+  form.elements.sourcePassword.value = profile.source.password || '';
+  form.elements.sourceDatabase.value = profile.source.database;
+  form.elements.sourceSsl.checked = Boolean(profile.source.ssl);
+  form.elements.targetHost.value = profile.target ? profile.target.host : '';
+  form.elements.targetPort.value = profile.target ? profile.target.port : '3306';
+  form.elements.targetUser.value = profile.target ? profile.target.user : '';
+  form.elements.targetPassword.value = profile.target ? profile.target.password || '' : '';
+  form.elements.targetDatabase.value = profile.target ? profile.target.database : '';
+  form.elements.targetSsl.checked = Boolean(profile.target?.ssl);
+  window.editingProfileId = profile.id;
+  form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  showToast('Loaded profile into form. Edit and save to update.', 'info');
 }
 
 async function testSavedProfile(profile, role) {
