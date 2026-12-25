@@ -883,7 +883,7 @@ footer p { margin: 0; }
 .settings-modal .modal-close:hover { color: var(--text); }
 
 /* ============ Migration section rework (DBHopper design system) ============ */
-.migration-view {
+.migration-view:not([hidden]) {
   display: flex;
   flex-direction: column;
   gap: 20px;
