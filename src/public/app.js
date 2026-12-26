@@ -372,7 +372,7 @@ $('#profile-form').addEventListener('submit', saveProfile);
 
 async function testFormConnection(prefix) {
   const form = $('#profile-form');
-  const result = await api('/api/test-connection', {
+  const result = await api('/test-connection', {
     method: 'POST',
     body: JSON.stringify(readProfileConnection(form, prefix)),
   });
