@@ -146,7 +146,10 @@
             <div>
               <label>Source database <input name="sourceDatabase" required /></label>
             </div>
-            <div class="checkbox"><label><input name="sourceSsl" type="checkbox" /> Require SSL</label></div>
+            <div class="checkbox ssl-with-test">
+              <label><input name="sourceSsl" type="checkbox" /> Require SSL</label>
+              <button type="button" id="test-source-connection-btn">Test Source</button>
+            </div>
           </div>
           <div class="profile-form-row">
             <div>
@@ -168,12 +171,13 @@
             <div>
               <label>Target database <input name="targetDatabase" /></label>
             </div>
-            <div class="checkbox"><label><input name="targetSsl" type="checkbox" /> Require SSL</label></div>
+            <div class="checkbox ssl-with-test">
+              <label><input name="targetSsl" type="checkbox" /> Require SSL</label>
+              <button type="button" id="test-target-connection-btn">Test Target</button>
+            </div>
           </div>
           <div class="profile-actions">
             <button type="submit">Save profile</button>
-            <button type="button" id="test-source-connection-btn">Test Source</button>
-            <button type="button" id="test-target-connection-btn">Test Target</button>
           </div>
           <p id="profile-message" class="status"></p>
         </form>
@@ -188,7 +192,150 @@
           </div>
         </div>
       </section>
-      <section id="backups-view" class="view" hidden><div class="split"><form id="schedule-form" class="conn-card"><h2>Schedule backup</h2><label>Schedule name <input name="name" required placeholder="Daily production backup" /></label><label>Backup source profile <select name="profileId" id="schedule-profile" required></select></label><p class="hint">Backups always use the profile's Source connection.</p><label>Cron expression <input name="cronExpression" value="0 2 * * *" required /></label><p class="hint">Example: <code>0 2 * * *</code> runs daily at 02:00.</p><label>Retention days <input name="retentionDays" type="number" min="1" value="30" required /></label><button>Create schedule</button><p id="schedule-message" class="status"></p></form><div><h2>Backup schedules</h2><div id="schedules-list" class="stack"></div></div></div><h2>Recent backups</h2><div id="runs-list" class="stack"></div></section>
+      <section id="backups-view" class="view backups-view" hidden>
+        <div class="backups-header">
+          <div class="backups-title">
+            <h2>Backups</h2>
+            <p class="hint">Schedule automated MySQL backups, trigger on-demand snapshots, and inspect, download, or restore archives.</p>
+          </div>
+          <button type="button" id="backups-refresh-btn" class="btn btn-secondary">Refresh</button>
+        </div>
+
+        <div id="backups-stats" class="stats-grid backups-stats" aria-label="Backup summary">
+          <div class="stat-card"><div class="stat-label">Active schedules</div><div id="stat-active-schedules" class="stat-value">0 / 0</div></div>
+          <div class="stat-card"><div class="stat-label">Completed runs</div><div id="stat-completed-runs" class="stat-value good">0</div></div>
+          <div class="stat-card"><div class="stat-label">Failed runs</div><div id="stat-failed-runs" class="stat-value">0</div></div>
+          <div class="stat-card"><div class="stat-label">Archive storage</div><div id="stat-backup-bytes" class="stat-value">0 B</div></div>
+        </div>
+
+        <form id="schedule-form" class="backup-form-card" novalidate>
+          <div class="backup-form-header">
+            <h2 id="schedule-form-title">Create backup schedule</h2>
+            <span id="schedule-edit-badge" class="status-badge degraded" hidden>Editing schedule</span>
+          </div>
+          <div class="backup-form-row">
+            <div>
+              <label for="schedule-name">Schedule name</label>
+              <input id="schedule-name" name="name" required maxlength="120" placeholder="Daily production backup" aria-describedby="schedule-name-error" />
+              <p id="schedule-name-error" class="field-error" hidden></p>
+            </div>
+            <div>
+              <label for="schedule-profile">Backup source profile</label>
+              <select name="profileId" id="schedule-profile" required aria-describedby="schedule-profile-hint"></select>
+              <p id="schedule-profile-hint" class="field-hint">Always uses the profile's Source MySQL connection.</p>
+            </div>
+          </div>
+          <div class="backup-form-row">
+            <div>
+              <label for="schedule-cron">Cron expression</label>
+              <input id="schedule-cron" name="cronExpression" value="0 2 * * *" required aria-describedby="cron-preview schedule-cron-error" />
+              <div class="cron-presets" role="group" aria-label="Cron schedule presets">
+                <button type="button" class="cron-chip" data-cron="0 2 * * *">Daily 02:00</button>
+                <button type="button" class="cron-chip" data-cron="0 */6 * * *">Every 6h</button>
+                <button type="button" class="cron-chip" data-cron="0 * * * *">Hourly</button>
+                <button type="button" class="cron-chip" data-cron="0 3 * * 0">Weekly Sun</button>
+              </div>
+              <p id="cron-preview" class="field-hint"><code>0 2 * * *</code> — Runs daily at 02:00.</p>
+              <p id="schedule-cron-error" class="field-error" hidden></p>
+            </div>
+            <div>
+              <label for="schedule-retention">Retention days</label>
+              <input id="schedule-retention" name="retentionDays" type="number" min="1" max="3650" value="30" required aria-describedby="schedule-retention-hint schedule-retention-error" />
+              <p id="schedule-retention-hint" class="field-hint">Archives older than this (1–3650 days) are pruned automatically.</p>
+              <p id="schedule-retention-error" class="field-error" hidden></p>
+            </div>
+          </div>
+          <div class="backup-form-actions">
+            <button type="submit" id="schedule-submit-btn" class="btn btn-primary">Create schedule</button>
+            <button type="button" id="schedule-cancel-btn" class="btn btn-secondary" hidden>Cancel edit</button>
+          </div>
+          <p id="schedule-message" class="status" role="status" aria-live="polite"></p>
+        </form>
+
+        <section class="backups-section" aria-labelledby="schedules-heading">
+          <div class="backups-section-header">
+            <div class="backups-section-title">
+              <h2 id="schedules-heading">Backup schedules</h2>
+              <span id="schedules-count" class="count-pill" role="status" aria-atomic="true">0 schedules</span>
+            </div>
+          </div>
+          <div id="schedules-list" class="backups-list"></div>
+          <div id="schedules-empty" class="empty-state-backups" hidden>
+            <p>No backup schedules configured yet. Create a schedule above to automate snapshots.</p>
+          </div>
+        </section>
+
+        <section class="backups-section" aria-labelledby="runs-heading">
+          <div class="backups-section-header">
+            <div class="backups-section-title">
+              <h2 id="runs-heading">Recent backups</h2>
+              <span id="runs-count" class="count-pill" role="status" aria-atomic="true">0 runs</span>
+            </div>
+            <div class="backups-toolbar">
+              <div class="filter-pills" role="group" aria-label="Filter backups by status">
+                <button type="button" class="filter-pill active" data-run-filter="all">All</button>
+                <button type="button" class="filter-pill" data-run-filter="completed">Completed</button>
+                <button type="button" class="filter-pill" data-run-filter="failed">Failed</button>
+                <button type="button" class="filter-pill" data-run-filter="running">Running</button>
+              </div>
+              <input id="backup-runs-search" type="search" class="backups-search-input" placeholder="Filter by profile or #ID…" aria-label="Filter backup runs" />
+            </div>
+          </div>
+          <div id="runs-list" class="backups-list"></div>
+          <div id="runs-empty" class="empty-state-backups" hidden>
+            <p id="runs-empty-text">No backups have run yet.</p>
+          </div>
+        </section>
+
+        <!-- Accessible Backup Detail Modal (Info / Log / Download History) -->
+        <div id="backup-detail-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="backup-detail-title" hidden>
+          <div class="modal-overlay" data-close-modal="backup-detail-modal"></div>
+          <div class="modal-content backup-modal-content">
+            <div class="modal-header">
+              <h2 id="backup-detail-title">Backup details</h2>
+              <button type="button" class="modal-close-btn" data-close-modal="backup-detail-modal" aria-label="Close dialog">&times;</button>
+            </div>
+            <div id="backup-detail-body" class="modal-body"></div>
+            <div class="form-actions">
+              <button type="button" id="backup-detail-copy-btn" class="btn btn-secondary" hidden>Copy log</button>
+              <button type="button" class="btn btn-primary" data-close-modal="backup-detail-modal">Close</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Accessible Backup Restore Modal -->
+        <div id="backup-restore-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="backup-restore-title" hidden>
+          <div class="modal-overlay" data-close-modal="backup-restore-modal"></div>
+          <div class="modal-content backup-modal-content">
+            <div class="modal-header">
+              <h2 id="backup-restore-title">Restore backup</h2>
+              <button type="button" class="modal-close-btn" data-close-modal="backup-restore-modal" aria-label="Close dialog">&times;</button>
+            </div>
+            <form id="backup-restore-form">
+              <div class="modal-body">
+                <p id="backup-restore-summary" class="field-hint"></p>
+                <div class="form-group">
+                  <label for="restore-target-profile">Target connection profile</label>
+                  <select id="restore-target-profile" name="targetProfileId" required></select>
+                </div>
+                <label class="checkbox">
+                  <input type="checkbox" id="restore-require-checksum" name="requireChecksum" checked />
+                  Verify SHA-256 checksum before restoring
+                </label>
+                <label class="checkbox restore-confirm-label">
+                  <input type="checkbox" id="restore-confirm-target" name="confirmTarget" required />
+                  I understand this will overwrite data in the selected target database
+                </label>
+                <p id="restore-message" class="status" role="status" aria-live="polite"></p>
+              </div>
+              <div class="form-actions">
+                <button type="button" class="btn btn-secondary" data-close-modal="backup-restore-modal">Cancel</button>
+                <button type="submit" id="restore-submit-btn" class="btn btn-danger">Restore backup</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
       <section id="replication-view" class="view" hidden>
         <div class="split">
           <form id="replication-group-form" class="conn-card">

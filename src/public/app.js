@@ -28,7 +28,7 @@ async function fetchCSRFToken() {
 
 async function api(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
-  const isStateChanging = ['POST', 'PUT', 'DELETE'].includes(method);
+  const isStateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
   
   try {
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
@@ -461,13 +461,186 @@ $('#replication-group-form').addEventListener('submit', async (event) => {
   if (result.ok) { event.target.reset(); await loadManagementData(); }
 });
 
+let backupSchedules = [];
+let backupRuns = [];
+let editingScheduleId = null;
+let runStatusFilter = 'all';
+let runSearchQuery = '';
+let activeBackupModal = null;
+let activeModalOpener = null;
+let restoreTargetBackupId = null;
+
+const CRON_DESCRIPTIONS = {
+  '0 2 * * *': 'Runs daily at 02:00.',
+  '0 */6 * * *': 'Runs every 6 hours.',
+  '0 * * * *': 'Runs every hour at minute 0.',
+  '0 3 * * 0': 'Runs weekly on Sunday at 03:00.',
+};
+
+function describeCron(expr) {
+  const trimmed = String(expr || '').trim();
+  if (!trimmed) return 'Enter a 5-field cron expression.';
+  if (CRON_DESCRIPTIONS[trimmed]) return CRON_DESCRIPTIONS[trimmed];
+  const parts = trimmed.split(/\s+/);
+  if (parts.length !== 5) return 'Cron expression should have 5 fields (min hour day month weekday).';
+  return 'Custom cron schedule.';
+}
+
+function updateCronPreview() {
+  const input = $('#schedule-cron');
+  const preview = $('#cron-preview');
+  if (!input || !preview) return;
+  const val = input.value.trim();
+  preview.innerHTML = `<code>${escapeHtml(val || '* * * * *')}</code> — ${escapeHtml(describeCron(val))}`;
+  document.querySelectorAll('.cron-chip').forEach((chip) => {
+    chip.classList.toggle('active', chip.dataset.cron === val);
+  });
+}
+
+function setFieldError(inputId, errorId, message) {
+  const input = $(`#${inputId}`);
+  const err = $(`#${errorId}`);
+  if (!input || !err) return;
+  if (message) {
+    input.classList.add('input-invalid');
+    input.setAttribute('aria-invalid', 'true');
+    err.textContent = message;
+    err.hidden = false;
+  } else {
+    input.classList.remove('input-invalid');
+    input.removeAttribute('aria-invalid');
+    err.textContent = '';
+    err.hidden = true;
+  }
+}
+
+function validateScheduleField(fieldName, onSubmit = false) {
+  const form = $('#schedule-form');
+  if (!form) return true;
+  if (fieldName === 'name') {
+    const val = form.elements.name.value.trim();
+    if (!onSubmit && !val) return true;
+    if (!val) { setFieldError('schedule-name', 'schedule-name-error', 'Enter a schedule name.'); return false; }
+    if (val.length > 120) { setFieldError('schedule-name', 'schedule-name-error', 'Name must be 120 characters or fewer.'); return false; }
+    setFieldError('schedule-name', 'schedule-name-error', '');
+    return true;
+  }
+  if (fieldName === 'cronExpression') {
+    const val = form.elements.cronExpression.value.trim();
+    if (!onSubmit && !val) return true;
+    if (!val || val.split(/\s+/).length !== 5) {
+      setFieldError('schedule-cron', 'schedule-cron-error', 'Enter a valid 5-field cron expression (e.g. 0 2 * * *).');
+      return false;
+    }
+    setFieldError('schedule-cron', 'schedule-cron-error', '');
+    return true;
+  }
+  if (fieldName === 'retentionDays') {
+    const raw = form.elements.retentionDays.value;
+    if (!onSubmit && raw === '') return true;
+    const num = Number(raw);
+    if (!Number.isInteger(num) || num < 1 || num > 3650) {
+      setFieldError('schedule-retention', 'schedule-retention-error', 'Retention must be a whole number between 1 and 3650.');
+      return false;
+    }
+    setFieldError('schedule-retention', 'schedule-retention-error', '');
+    return true;
+  }
+  return true;
+}
+
+function resetScheduleFormMode() {
+  editingScheduleId = null;
+  const form = $('#schedule-form');
+  if (!form) return;
+  form.reset();
+  form.elements.cronExpression.value = '0 2 * * *';
+  form.elements.retentionDays.value = '30';
+  $('#schedule-form-title').textContent = 'Create backup schedule';
+  $('#schedule-edit-badge').hidden = true;
+  $('#schedule-submit-btn').textContent = 'Create schedule';
+  $('#schedule-cancel-btn').hidden = true;
+  setFieldError('schedule-name', 'schedule-name-error', '');
+  setFieldError('schedule-cron', 'schedule-cron-error', '');
+  setFieldError('schedule-retention', 'schedule-retention-error', '');
+  updateCronPreview();
+}
+
+document.querySelectorAll('.cron-chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const input = $('#schedule-cron');
+    input.value = chip.dataset.cron;
+    updateCronPreview();
+    validateScheduleField('cronExpression', false);
+  });
+});
+
+$('#schedule-cron')?.addEventListener('input', updateCronPreview);
+$('#schedule-name')?.addEventListener('blur', () => validateScheduleField('name', false));
+$('#schedule-cron')?.addEventListener('blur', () => validateScheduleField('cronExpression', false));
+$('#schedule-retention')?.addEventListener('blur', () => validateScheduleField('retentionDays', false));
+$('#schedule-cancel-btn')?.addEventListener('click', () => {
+  resetScheduleFormMode();
+  $('#schedule-message').textContent = '';
+});
+$('#backups-refresh-btn')?.addEventListener('click', () => loadManagementData());
+
+document.querySelectorAll('.filter-pill[data-run-filter]').forEach((pill) => {
+  pill.addEventListener('click', () => {
+    runStatusFilter = pill.dataset.runFilter;
+    document.querySelectorAll('.filter-pill[data-run-filter]').forEach((p) => {
+      p.classList.toggle('active', p === pill);
+    });
+    renderRuns(backupRuns);
+  });
+});
+
+$('#backup-runs-search')?.addEventListener('input', (event) => {
+  runSearchQuery = event.target.value.trim().toLowerCase();
+  renderRuns(backupRuns);
+});
+
 $('#schedule-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  const result = await api('/backup-schedules', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(event.target))) });
+  const form = event.target;
   const message = $('#schedule-message');
-  message.textContent = result.ok ? 'Backup schedule created.' : result.error;
+  const submitBtn = $('#schedule-submit-btn');
+
+  const validName = validateScheduleField('name', true);
+  const validCron = validateScheduleField('cronExpression', true);
+  const validRetention = validateScheduleField('retentionDays', true);
+  if (!validName || !validCron || !validRetention) {
+    message.textContent = 'Fix the highlighted fields before saving.';
+    message.className = 'status error';
+    return;
+  }
+
+  const payload = Object.fromEntries(new FormData(form));
+  submitBtn.disabled = true;
+  submitBtn.textContent = editingScheduleId ? 'Saving…' : 'Creating…';
+  message.textContent = '';
+
+  const isEdit = Boolean(editingScheduleId);
+  const result = await api(isEdit ? `/backup-schedules/${editingScheduleId}` : '/backup-schedules', {
+    method: isEdit ? 'PATCH' : 'POST',
+    body: JSON.stringify(payload),
+  });
+
+  submitBtn.disabled = false;
+  submitBtn.textContent = isEdit ? 'Save changes' : 'Create schedule';
+
+  message.textContent = result.ok
+    ? (isEdit ? 'Backup schedule updated.' : 'Backup schedule created.')
+    : (result.error || 'Could not save backup schedule.');
   message.className = `status ${result.ok ? 'ok' : 'error'}`;
-  if (result.ok) { event.target.reset(); await loadManagementData(); }
+
+  if (result.ok) {
+    showToast(isEdit ? 'Backup schedule updated.' : 'Backup schedule created.', 'success');
+    resetScheduleFormMode();
+    await loadManagementData();
+  } else {
+    showToast(result.error || 'Could not save backup schedule.', 'error');
+  }
 });
 
 async function loadManagementData() {
@@ -688,36 +861,262 @@ async function testSavedProfile(profile, role) {
 
 function formatConnection(connection) { return `${connection.host}:${connection.port}/${connection.database}`; }
 
+function updateBackupsSummary(schedules, runs) {
+  const activeCount = schedules.filter((s) => Number(s.enabled) !== 0).length;
+  const completedCount = runs.filter((r) => r.status === 'completed').length;
+  const failedCount = runs.filter((r) => r.status === 'failed').length;
+  const totalBytes = runs.reduce((sum, r) => sum + (Number(r.sizeBytes) || 0), 0);
+
+  const activeEl = $('#stat-active-schedules');
+  const completedEl = $('#stat-completed-runs');
+  const failedEl = $('#stat-failed-runs');
+  const bytesEl = $('#stat-backup-bytes');
+
+  if (activeEl) activeEl.textContent = `${activeCount} / ${schedules.length}`;
+  if (completedEl) completedEl.textContent = String(completedCount);
+  if (failedEl) {
+    failedEl.textContent = String(failedCount);
+    failedEl.className = `stat-value ${failedCount > 0 ? 'bad' : ''}`;
+  }
+  if (bytesEl) bytesEl.textContent = formatBytes(totalBytes);
+}
+
+function loadScheduleIntoForm(schedule) {
+  editingScheduleId = schedule.id;
+  const form = $('#schedule-form');
+  form.elements.name.value = schedule.name;
+  form.elements.profileId.value = String(schedule.profileId);
+  form.elements.cronExpression.value = schedule.cronExpression;
+  form.elements.retentionDays.value = String(schedule.retentionDays);
+  $('#schedule-form-title').textContent = `Edit schedule: ${schedule.name}`;
+  $('#schedule-edit-badge').hidden = false;
+  $('#schedule-submit-btn').textContent = 'Save changes';
+  $('#schedule-cancel-btn').hidden = false;
+  $('#schedule-message').textContent = '';
+  setFieldError('schedule-name', 'schedule-name-error', '');
+  setFieldError('schedule-cron', 'schedule-cron-error', '');
+  setFieldError('schedule-retention', 'schedule-retention-error', '');
+  updateCronPreview();
+  form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  form.elements.name.focus();
+}
+
 function renderSchedules(schedules) {
+  backupSchedules = schedules || [];
+  updateBackupsSummary(backupSchedules, backupRuns);
+
   const list = $('#schedules-list');
+  const empty = $('#schedules-empty');
+  const countPill = $('#schedules-count');
   list.replaceChildren();
-  if (!schedules.length) return void (list.textContent = 'No backup schedules yet.');
-  for (const schedule of schedules) {
-    const item = card(`${schedule.name} — ${schedule.profileName} — ${schedule.cronExpression} — retain ${schedule.retentionDays} days`);
-    item.append(
-      action('Run now', async () => { const result = await api(`/backup-schedules/${schedule.id}/run`, { method: 'POST' }); alert(result.ok ? 'Backup completed.' : result.error); loadManagementData(); }),
-      action('Delete', async () => { if (confirm(`Delete ${schedule.name}?`)) { await api(`/backup-schedules/${schedule.id}`, { method: 'DELETE' }); loadManagementData(); } }),
-    );
-    list.append(item);
+  if (countPill) countPill.textContent = `${backupSchedules.length} ${backupSchedules.length === 1 ? 'schedule' : 'schedules'}`;
+
+  if (!backupSchedules.length) {
+    if (empty) empty.hidden = false;
+    return;
+  }
+  if (empty) empty.hidden = true;
+
+  for (const schedule of backupSchedules) {
+    const isEnabled = Number(schedule.enabled) !== 0;
+    const cardEl = document.createElement('article');
+    cardEl.className = 'backup-card';
+
+    const header = document.createElement('div');
+    header.className = 'backup-card-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'backup-card-title-wrap';
+    const title = document.createElement('span');
+    title.className = 'backup-card-title';
+    title.textContent = schedule.name;
+    const idBadge = document.createElement('span');
+    idBadge.className = 'backup-card-id';
+    idBadge.textContent = `#${schedule.id}`;
+    titleWrap.append(title, idBadge);
+
+    const badge = document.createElement('span');
+    badge.className = `status-badge ${isEnabled ? 'healthy' : 'degraded'}`;
+    badge.textContent = isEnabled ? 'Active' : 'Paused';
+    header.append(titleWrap, badge);
+
+    const meta = document.createElement('div');
+    meta.className = 'backup-meta-grid';
+    meta.innerHTML = `
+      <div class="backup-meta-item">
+        <span class="backup-meta-label">Source profile</span>
+        <span class="backup-meta-value">${escapeHtml(schedule.profileName)}</span>
+      </div>
+      <div class="backup-meta-item">
+        <span class="backup-meta-label">Schedule</span>
+        <span class="backup-meta-value mono" title="${escapeHtml(describeCron(schedule.cronExpression))}">${escapeHtml(schedule.cronExpression)}</span>
+      </div>
+      <div class="backup-meta-item">
+        <span class="backup-meta-label">Retention</span>
+        <span class="backup-meta-value">${escapeHtml(String(schedule.retentionDays))} days</span>
+      </div>
+    `;
+
+    const actions = document.createElement('div');
+    actions.className = 'backup-card-actions';
+
+    const runBtn = makeButton('Run now', 'primary', async () => {
+      runBtn.disabled = true;
+      runBtn.textContent = 'Running…';
+      const result = await api(`/backup-schedules/${schedule.id}/run`, { method: 'POST' });
+      runBtn.disabled = false;
+      runBtn.textContent = 'Run now';
+      if (result.ok) {
+        showToast(`Backup "${schedule.name}" completed.`, 'success');
+      } else {
+        showToast(result.error || 'Backup failed.', 'error');
+      }
+      await loadManagementData();
+    });
+
+    const toggleBtn = makeButton(isEnabled ? 'Pause' : 'Enable', 'secondary', async () => {
+      toggleBtn.disabled = true;
+      const result = await api(`/backup-schedules/${schedule.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: !isEnabled }),
+      });
+      toggleBtn.disabled = false;
+      if (result.ok) {
+        showToast(`Schedule "${schedule.name}" ${isEnabled ? 'paused' : 'enabled'}.`, 'success');
+        await loadManagementData();
+      } else {
+        showToast(result.error || 'Could not update schedule.', 'error');
+      }
+    });
+
+    const editBtn = makeButton('Edit', 'secondary', () => loadScheduleIntoForm(schedule));
+
+    const deleteBtn = makeButton('Delete', 'destructive', async () => {
+      if (!confirm(`Delete backup schedule "${schedule.name}"?`)) return;
+      const result = await api(`/backup-schedules/${schedule.id}`, { method: 'DELETE' });
+      if (result.ok) {
+        showToast(`Schedule "${schedule.name}" deleted.`, 'success');
+        if (editingScheduleId === schedule.id) resetScheduleFormMode();
+        await loadManagementData();
+      } else {
+        showToast(result.error || 'Failed to delete schedule.', 'error');
+      }
+    });
+
+    actions.append(runBtn, toggleBtn, editBtn, deleteBtn);
+    cardEl.append(header, meta, actions);
+    list.append(cardEl);
   }
 }
 
+function formatDuration(startedAt, finishedAt) {
+  if (!startedAt || !finishedAt) return '—';
+  const start = new Date(`${startedAt}Z`).getTime();
+  const end = new Date(`${finishedAt}Z`).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '—';
+  const secs = Math.round((end - start) / 1000);
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  return `${mins}m ${secs % 60}s`;
+}
+
 function renderRuns(runs) {
+  backupRuns = runs || [];
+  updateBackupsSummary(backupSchedules, backupRuns);
+
   const list = $('#runs-list');
+  const empty = $('#runs-empty');
+  const emptyText = $('#runs-empty-text');
+  const countPill = $('#runs-count');
   list.replaceChildren();
-  if (!runs.length) return void (list.textContent = 'No backups have run yet.');
-  for (const run of runs) {
-    const sizeStr = run.sizeBytes ? ` — ${formatBytes(run.sizeBytes)}` : '';
-    const item = card(`${run.status.toUpperCase()} — ${run.profileName} — ${new Date(`${run.startedAt}Z`).toLocaleString()}${sizeStr}`);
-    const actions = [];
-    actions.push(action('View log', () => alert(run.logText || 'No log available.')));
-    if (run.status === 'completed' && run.filePath) {
-      actions.push(action('Download', () => downloadBackup(run.id)));
-      actions.push(action('Info', () => showBackupInfo(run.id)));
-      actions.push(action('History', () => showDownloadHistory(run.id)));
+
+  const filtered = backupRuns.filter((run) => {
+    if (runStatusFilter !== 'all' && run.status !== runStatusFilter) return false;
+    if (runSearchQuery) {
+      const hay = `${run.profileName || ''} #${run.id} ${run.id}`.toLowerCase();
+      if (!hay.includes(runSearchQuery)) return false;
     }
-    item.append(...actions);
-    list.append(item);
+    return true;
+  });
+
+  if (countPill) {
+    countPill.textContent = filtered.length === backupRuns.length
+      ? `${backupRuns.length} ${backupRuns.length === 1 ? 'run' : 'runs'}`
+      : `${filtered.length} of ${backupRuns.length} runs`;
+  }
+
+  if (!filtered.length) {
+    if (empty) {
+      empty.hidden = false;
+      if (emptyText) {
+        emptyText.textContent = backupRuns.length
+          ? 'No backup runs match the current filter.'
+          : 'No backups have run yet.';
+      }
+    }
+    return;
+  }
+  if (empty) empty.hidden = true;
+
+  for (const run of filtered) {
+    const cardEl = document.createElement('article');
+    cardEl.className = 'backup-card';
+
+    const statusClass = run.status === 'completed' ? 'healthy' : run.status === 'failed' ? 'failed' : 'degraded';
+    const startedText = run.startedAt ? new Date(`${run.startedAt}Z`).toLocaleString() : '—';
+    const durationText = formatDuration(run.startedAt, run.finishedAt);
+    const sizeText = run.sizeBytes ? formatBytes(run.sizeBytes) : '—';
+
+    const header = document.createElement('div');
+    header.className = 'backup-card-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'backup-card-title-wrap';
+    const title = document.createElement('span');
+    title.className = 'backup-card-title';
+    title.textContent = run.profileName || 'Unknown profile';
+    const idBadge = document.createElement('span');
+    idBadge.className = 'backup-card-id';
+    idBadge.textContent = `Run #${run.id}`;
+    titleWrap.append(title, idBadge);
+
+    const badge = document.createElement('span');
+    badge.className = `status-badge ${statusClass}`;
+    badge.textContent = run.status;
+    header.append(titleWrap, badge);
+
+    const meta = document.createElement('div');
+    meta.className = 'backup-meta-grid';
+    meta.innerHTML = `
+      <div class="backup-meta-item">
+        <span class="backup-meta-label">Started</span>
+        <span class="backup-meta-value">${escapeHtml(startedText)}</span>
+      </div>
+      <div class="backup-meta-item">
+        <span class="backup-meta-label">Duration</span>
+        <span class="backup-meta-value mono">${escapeHtml(durationText)}</span>
+      </div>
+      <div class="backup-meta-item">
+        <span class="backup-meta-label">Archive size</span>
+        <span class="backup-meta-value mono">${escapeHtml(sizeText)}</span>
+      </div>
+    `;
+
+    const actions = document.createElement('div');
+    actions.className = 'backup-card-actions';
+
+    if (run.status === 'completed' && run.filePath) {
+      actions.append(
+        makeButton('Download', 'primary', () => downloadBackup(run.id)),
+        makeButton('Restore', 'secondary', (e) => openRestoreModal(run, e.currentTarget)),
+        makeButton('Info', 'secondary', (e) => showBackupInfo(run.id, e.currentTarget)),
+        makeButton('History', 'secondary', (e) => showDownloadHistory(run.id, e.currentTarget)),
+      );
+    }
+    actions.append(makeButton('View log', 'secondary', (e) => showBackupLog(run, e.currentTarget)));
+
+    cardEl.append(header, meta, actions);
+    list.append(cardEl);
   }
 }
 
@@ -916,11 +1315,63 @@ $('#user-form').addEventListener('submit', async (event) => {
   }
 });
 
+function getFocusableElements(container) {
+  return Array.from(container.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+    .filter((el) => !el.hidden && el.offsetParent !== null);
+}
+
+function openBackupModal(modalEl, openerEl) {
+  if (!modalEl) return;
+  activeBackupModal = modalEl;
+  activeModalOpener = openerEl || document.activeElement;
+  modalEl.hidden = false;
+  const focusables = getFocusableElements(modalEl);
+  if (focusables.length) focusables[0].focus();
+}
+
+function closeBackupModal(modalEl) {
+  const target = modalEl || activeBackupModal;
+  if (!target) return;
+  target.hidden = true;
+  if (activeModalOpener && typeof activeModalOpener.focus === 'function') {
+    activeModalOpener.focus();
+  }
+  activeBackupModal = null;
+  activeModalOpener = null;
+}
+
+document.addEventListener('click', (event) => {
+  const closeId = event.target.closest('[data-close-modal]')?.dataset.closeModal;
+  if (closeId) closeBackupModal($(`#${closeId}`));
+});
+
+document.addEventListener('keydown', (event) => {
+  if (!activeBackupModal || activeBackupModal.hidden) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeBackupModal(activeBackupModal);
+    return;
+  }
+  if (event.key === 'Tab') {
+    const focusables = getFocusableElements(activeBackupModal);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+});
+
 async function downloadBackup(backupId) {
   try {
     const metadata = await api(`/backups/${backupId}/metadata`);
     if (!metadata.ok) {
-      alert(`Cannot download: ${metadata.error}`);
+      showToast(`Cannot download: ${metadata.error}`, 'error');
       return;
     }
 
@@ -930,65 +1381,182 @@ async function downloadBackup(backupId) {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    showToast(`Downloading backup #${backupId}…`, 'info');
   } catch (error) {
-    alert(`Download failed: ${error.message}`);
+    showToast(`Download failed: ${error.message}`, 'error');
   }
 }
 
-async function showBackupInfo(backupId) {
+function showBackupLog(run, opener) {
+  const modal = $('#backup-detail-modal');
+  const title = $('#backup-detail-title');
+  const body = $('#backup-detail-body');
+  const copyBtn = $('#backup-detail-copy-btn');
+  const logText = run.logText || 'No log output recorded for this backup run.';
+
+  title.textContent = `Backup #${run.id} — Execution log`;
+  body.innerHTML = `<pre class="backup-log-pre">${escapeHtml(logText)}</pre>`;
+  copyBtn.hidden = false;
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(logText);
+      showToast('Log copied to clipboard.', 'success');
+    } catch {
+      showToast('Could not copy log to clipboard.', 'error');
+    }
+  };
+  openBackupModal(modal, opener);
+}
+
+async function showBackupInfo(backupId, opener) {
+  const modal = $('#backup-detail-modal');
+  const title = $('#backup-detail-title');
+  const body = $('#backup-detail-body');
+  const copyBtn = $('#backup-detail-copy-btn');
+  copyBtn.hidden = true;
+  title.textContent = `Backup #${backupId} — Archive details`;
+  body.innerHTML = '<p class="field-hint">Loading backup metadata…</p>';
+  openBackupModal(modal, opener);
+
   try {
     const result = await api(`/backups/${backupId}/metadata`);
     if (!result.ok) {
-      alert(`Failed to fetch backup info: ${result.error}`);
+      body.innerHTML = `<p class="status error">${escapeHtml(result.error || 'Failed to fetch backup info.')}</p>`;
       return;
     }
 
     const m = result.metadata;
-    const info = `
-Backup Information
-==================
-
-Profile: ${m.profileName}
-Source: ${m.sourceHost}/${m.sourceDatabase}
-Status: ${m.status}
-
-File Size: ${formatBytes(m.fileSize || 0)}
-Compression Ratio: ${m.compressionRatio}
-Estimated Uncompressed: ${formatBytes(m.estimatedUncompressed || 0)}
-
-Created: ${new Date(m.createdAt).toLocaleString()}
-Finished: ${m.finishedAt ? new Date(m.finishedAt).toLocaleString() : 'In progress'}
-
-Downloadable: ${m.downloadable ? 'Yes' : 'No'}
+    body.innerHTML = `
+      <div class="backup-detail-grid">
+        <div class="backup-meta-item"><span class="backup-meta-label">Profile</span><span class="backup-meta-value">${escapeHtml(m.profileName)}</span></div>
+        <div class="backup-meta-item"><span class="backup-meta-label">Source database</span><span class="backup-meta-value mono">${escapeHtml(m.sourceHost)}/${escapeHtml(m.sourceDatabase)}</span></div>
+        <div class="backup-meta-item"><span class="backup-meta-label">Status</span><span class="backup-meta-value">${escapeHtml(m.status)}</span></div>
+        <div class="backup-meta-item"><span class="backup-meta-label">Downloadable</span><span class="backup-meta-value">${m.downloadable ? 'Yes' : 'No'}</span></div>
+        <div class="backup-meta-item"><span class="backup-meta-label">Compressed size</span><span class="backup-meta-value mono">${escapeHtml(formatBytes(m.fileSize || 0))}</span></div>
+        <div class="backup-meta-item"><span class="backup-meta-label">Compression ratio</span><span class="backup-meta-value mono">${escapeHtml(String(m.compressionRatio || '—'))}</span></div>
+        <div class="backup-meta-item"><span class="backup-meta-label">Est. uncompressed</span><span class="backup-meta-value mono">${escapeHtml(formatBytes(m.estimatedUncompressed || 0))}</span></div>
+        <div class="backup-meta-item"><span class="backup-meta-label">Created</span><span class="backup-meta-value">${escapeHtml(new Date(m.createdAt).toLocaleString())}</span></div>
+        <div class="backup-meta-item"><span class="backup-meta-label">Finished</span><span class="backup-meta-value">${escapeHtml(m.finishedAt ? new Date(m.finishedAt).toLocaleString() : 'In progress')}</span></div>
+      </div>
     `;
-    alert(info.trim());
   } catch (error) {
-    alert(`Failed to load backup info: ${error.message}`);
+    body.innerHTML = `<p class="status error">Failed to load backup info: ${escapeHtml(error.message)}</p>`;
   }
 }
 
-async function showDownloadHistory(backupId) {
+async function showDownloadHistory(backupId, opener) {
+  const modal = $('#backup-detail-modal');
+  const title = $('#backup-detail-title');
+  const body = $('#backup-detail-body');
+  const copyBtn = $('#backup-detail-copy-btn');
+  copyBtn.hidden = true;
+  title.textContent = `Backup #${backupId} — Download history`;
+  body.innerHTML = '<p class="field-hint">Loading download history…</p>';
+  openBackupModal(modal, opener);
+
   try {
     const result = await api(`/backups/${backupId}/download-history`);
     if (!result.ok) {
-      alert(`Failed to fetch download history: ${result.error}`);
+      body.innerHTML = `<p class="status error">${escapeHtml(result.error || 'Failed to fetch download history.')}</p>`;
       return;
     }
 
     if (!result.history || result.history.length === 0) {
-      alert('No downloads yet for this backup.');
+      body.innerHTML = '<div class="empty-state-backups"><p>No downloads recorded yet for this backup.</p></div>';
       return;
     }
 
-    const history = result.history.map(d => 
-      `${d.username} — ${new Date(d.downloadedAt).toLocaleString()} — ${formatBytes(d.bytesDownloaded || 0)} — Status: ${d.statusCode}`
-    ).join('\n');
+    const rows = result.history.map((d) => `
+      <tr>
+        <td>${escapeHtml(d.username)}</td>
+        <td>${escapeHtml(new Date(d.downloadedAt).toLocaleString())}</td>
+        <td class="mono">${escapeHtml(formatBytes(d.bytesDownloaded || 0))}</td>
+        <td>${escapeHtml(String(d.statusCode))}</td>
+      </tr>
+    `).join('');
 
-    alert(`Download History (${result.count} downloads)\n\n${history}`);
+    body.innerHTML = `
+      <p class="field-hint" style="margin-bottom: 12px;">${result.count} ${result.count === 1 ? 'download' : 'downloads'} recorded</p>
+      <div class="backup-history-table-wrap">
+        <table class="backup-history-table">
+          <thead><tr><th>User</th><th>Downloaded</th><th>Bytes</th><th>Status</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `;
   } catch (error) {
-    alert(`Failed to load download history: ${error.message}`);
+    body.innerHTML = `<p class="status error">Failed to load download history: ${escapeHtml(error.message)}</p>`;
   }
 }
+
+function openRestoreModal(run, opener) {
+  restoreTargetBackupId = run.id;
+  const modal = $('#backup-restore-modal');
+  const select = $('#restore-target-profile');
+  const summary = $('#backup-restore-summary');
+  const message = $('#restore-message');
+  const confirmCheckbox = $('#restore-confirm-target');
+  const checksumCheckbox = $('#restore-require-checksum');
+  const submitBtn = $('#restore-submit-btn');
+
+  select.replaceChildren();
+  for (const profile of profiles) {
+    select.append(new Option(`${profile.name} (${formatConnection(profile.source)})`, profile.id));
+  }
+  if (!profiles.length) {
+    select.append(new Option('No profiles available', ''));
+    submitBtn.disabled = true;
+  } else {
+    select.value = String(run.profileId || profiles[0].id);
+    submitBtn.disabled = false;
+  }
+
+  summary.textContent = `Restoring backup #${run.id} (${run.profileName}, ${formatBytes(run.sizeBytes || 0)}) into the selected profile's connection.`;
+  confirmCheckbox.checked = false;
+  checksumCheckbox.checked = true;
+  message.textContent = '';
+  message.className = 'status';
+  openBackupModal(modal, opener);
+}
+
+$('#backup-restore-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!restoreTargetBackupId) return;
+  const submitBtn = $('#restore-submit-btn');
+  const message = $('#restore-message');
+  const targetProfileId = Number($('#restore-target-profile').value);
+  const confirmTarget = $('#restore-confirm-target').checked;
+  const requireChecksum = $('#restore-require-checksum').checked;
+
+  if (!confirmTarget) {
+    message.textContent = 'Confirm that you understand the target database will be overwritten.';
+    message.className = 'status error';
+    return;
+  }
+
+  submitBtn.disabled = true;
+  submitBtn.textContent = 'Restoring…';
+  message.textContent = 'Restoring backup archive…';
+  message.className = 'status';
+
+  const result = await api(`/backups/${restoreTargetBackupId}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({ targetProfileId, confirmTarget, requireChecksum }),
+  });
+
+  submitBtn.disabled = false;
+  submitBtn.textContent = 'Restore backup';
+
+  if (result.ok) {
+    showToast(`Backup #${restoreTargetBackupId} restored successfully.`, 'success');
+    closeBackupModal($('#backup-restore-modal'));
+    await loadManagementData();
+  } else {
+    message.textContent = result.error || 'Restore failed.';
+    message.className = 'status error';
+    showToast(result.error || 'Restore failed.', 'error');
+  }
+});
 
 function card(text) {
   const item = document.createElement('div');
